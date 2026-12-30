@@ -21,7 +21,7 @@ def list_decisions(
 
 @router.get("/verify")
 def verify(db: Session = Depends(get_db)) -> dict:
-    """Recompute the hash chain to prove the ledger hasn't been tampered with."""
+    """Verify recorded input/output digests and the original gate chain."""
     return ledger.verify_chain(db)
 
 

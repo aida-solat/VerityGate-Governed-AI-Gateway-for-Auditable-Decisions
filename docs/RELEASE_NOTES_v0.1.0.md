@@ -1,10 +1,11 @@
-# VerityGate v0.1.0
+# VerityGate 0.1.0 source baseline
 
 **Governed AI Gateway for Auditable Decisions.**
 Route models. Verify evidence. Govern decisions.
 
-This is the first public release of VerityGate — a platform-layer reference
-architecture that turns every AI output into an **auditable decision artifact**:
+The initial repository commit identifies the project as 0.1.0. Its source is available at [commit `1c4550f`](https://github.com/aida-solat/VerityGate-Governed-AI-Gateway-for-Auditable-Decisions/commit/1c4550fe9cede9d11388dac469efc0f5b215f807). The first published GitHub Release is [v1.2.0](RELEASE_NOTES_v1.2.0.md).
+
+VerityGate models AI output as an auditable decision artifact
 routed by risk, grounded in retrieved evidence, scored by an evaluation
 pipeline, passed through **deterministic governance gates**, and recorded in a
 **tamper-evident ledger** with human-in-the-loop review.
@@ -14,7 +15,7 @@ pipeline, passed through **deterministic governance gates**, and recorded in a
 ## Highlights
 
 - **Risk-aware provider routing** across mock, OpenAI, and Anthropic, with a
-  guaranteed mock fallback so it runs with zero API keys.
+  built-in mock provider for offline use.
 - **Hybrid RAG retrieval** (dense embeddings + sparse keyword overlap) with
   citations and per-domain filtering.
 - **Evaluation pipeline** scoring faithfulness, citation coverage, and policy
@@ -40,7 +41,7 @@ cd backend
 micromamba create -y -f environment.yml
 micromamba run -n veritygate uvicorn app.main:app --port 8009
 
-# Frontend (pnpm)
+# Frontend (pnpm, in a second terminal from the repository root)
 cd frontend
 pnpm install
 pnpm dev          # http://localhost:3009
@@ -55,8 +56,8 @@ the box. See the [README](../README.md) and
 - Backend: 34 passing pytest tests (gates, evaluation, policy, judge, cache
   partitioning, end-to-end API, tamper detection).
 - Frontend: ESLint clean and a successful production build.
-- CI: GitHub Actions runs the same toolchain (micromamba + pnpm) on every push
-  and pull request.
+- CI: GitHub Actions runs the same toolchain (micromamba + pnpm) on pushes to main
+  and on pull requests.
 
 ## Known limitations
 

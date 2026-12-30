@@ -5,10 +5,7 @@
 VerityGate is under active development. Security fixes target the `main`
 branch and the latest tagged release.
 
-| Version | Supported |
-| ------- | --------- |
-| main    | yes       |
-| < 0.1   | no        |
+The [release history](CHANGELOG.md) identifies the latest tag and its source commit.
 
 ## Reporting a vulnerability
 
@@ -32,10 +29,10 @@ release notes unless you prefer to remain anonymous.
 ## Scope notes
 
 VerityGate ships with a deterministic, dependency-free mock provider so it runs
-without external keys. When you enable real providers, your API keys live only
-in `backend/.env` (git-ignored). Never commit credentials. The decision ledger
-is tamper-evident, not encrypted — treat the database as sensitive if it holds
-real prompts or outputs.
+without external keys. Real providers read API keys from the process environment or the git-ignored
+local `backend/.env` file. The database stores raw prompts and outputs. See
+the [threat model](docs/THREAT_MODEL.md) for the scope of ledger verification,
+reviewer identity and storage protections.
 
 ---
 

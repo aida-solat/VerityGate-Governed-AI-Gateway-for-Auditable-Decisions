@@ -1,115 +1,18 @@
-# VerityGate Threat Model
+# VerityGate threat model
 
-> Built & designed by **Deciwa**.
+This reference application is designed for local evaluation with synthetic data. The dashboard calls the API, which reads its evidence in memory and writes decision records to SQLite or PostgreSQL. Redis can store allowed responses. Enabling external providers sends the prompt and any retrieved context to the selected provider.
 
-This document enumerates key threats to VerityGate's governance guarantees and
-the mitigations in place. It follows a STRIDE-like classification applied to an
-AI gateway that must guarantee **deterministic, auditable decision governance**.
+## Controls and remaining work
 
----
+| Concern | Implemented behavior | Boundary or deployment requirement |
+| --- | --- | --- |
+| Unsupported answers | Domain policies define score thresholds, required citations and banned phrases. The gate can warn, withhold or reject. | Heuristic similarity is a proxy for support. Measure false releases and unnecessary escalations on representative labeled cases. |
+| Model-based scoring | The optional judge supplies two scores. Citation checks and the gate run in application code. A malformed verdict triggers heuristic fallback. | Judge scores can affect release. Monitor the judge label and evaluate errors against reviewed examples. |
+| Reviewer identity | The application records a supplied name, action, time and note alongside the original gate. | The API has no authentication or role checks. Shared use needs authenticated identities and authorization on read and review operations. |
+| Audit integrity | The verifier recalculates input/output digests and checks the original gate chain and predecessor links. | Review fields, scores and raw evidence are outside verification. Independent checkpoints, serialized writes and protected retention are deployment work. |
+| Cached decisions | Only allowed results are cached, partitioned by policy and request settings. Each hit has its own ledger ID. | Define expiry, corpus invalidation, tenant isolation and access controls before using a shared changing knowledge base. |
+| Sensitive data | The mock demo runs locally with synthetic evidence. Environment files and local databases are ignored by Git. Container builds exclude local env files. | Raw prompts, evidence, outputs and reviewer notes persist in the database. Define redaction, retention, access, encryption and deletion policies for customer data. |
+| Cost and availability | Metrics expose request volume, completion cost estimates and latency. The default mock has zero provider cost. | Add budgets, rate and size limits, provider timeouts/retries appropriate to the workload, alerts and load testing. |
+| Network and supply chain | Compose publishes to loopback. Python dependencies are pinned and pnpm installs from a lockfile. CI runs tests and builds images. | Manage secrets, IAM, TLS, image scanning, patching and backup recovery for each deployed environment. |
 
-## System boundaries
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│  Trust boundary: internal network / VPC                          │
-│                                                                 │
-│  ┌──────────┐   ┌─────────┐   ┌──────────┐   ┌──────────────┐ │
-│  │ Frontend │──▶│ Backend │──▶│ Postgres │   │ Redis cache  │ │
-│  └──────────┘   │ (FastAPI)│   │ + pgvector│   └──────────────┘ │
-│                 └────┬─────┘   └──────────┘                     │
-│                      │                                          │
-│                 ┌────▼─────┐                                    │
-│                 │ LLM APIs │ (external, untrusted output)       │
-│                 └──────────┘                                    │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Threats and mitigations
-
-### T1 — Prompt injection / jailbreak (Spoofing, Tampering)
-
-| | |
-|---|---|
-| **Risk** | Attacker crafts a prompt that causes the model to produce harmful output that bypasses governance. |
-| **Impact** | High — an ungrounded answer could be auto-approved. |
-| **Mitigation** | The gate is deterministic: it reads evaluation scores over the model output, never the output's own assertion about compliance. Even a perfect jailbreak that produces confident but ungrounded text fails the faithfulness and citation checks. The model cannot self-approve. |
-
-### T2 — Ledger tampering (Tampering)
-
-| | |
-|---|---|
-| **Risk** | An insider or compromised database mutates a historical decision record. |
-| **Impact** | High — audit trail is invalidated. |
-| **Mitigation** | Each record's `decision_hash` covers `input_hash + evidence_hash + output_hash + gate_status + prev_hash`. Any edit to content or ordering breaks the chain, detectable via `GET /ledger/verify`. In production, Postgres WAL archiving and read-replica comparison add defense-in-depth. |
-
-### T3 — Cache poisoning (Tampering)
-
-| | |
-|---|---|
-| **Risk** | Attacker finds a prompt that lands in the cache with a permissive policy scope, then retrieves it under a stricter domain. |
-| **Impact** | Medium — cross-domain governance leak. |
-| **Mitigation** | Cache is partitioned by an exact-match `scope = domain|risk_level|use_rag|provider`. Only responses with `status=allowed` are cached. A cache hit under a different scope is impossible by design. Redis ACLs restrict cache writes to the backend service account. |
-
-### T4 — Model denial-of-service (Denial of Service)
-
-| | |
-|---|---|
-| **Risk** | Expensive prompts overwhelm the provider budget or cause latency spikes. |
-| **Impact** | Medium — cost blowup or service degradation. |
-| **Mitigation** | Risk-aware routing sends high-risk requests to the mock provider by default (zero-cost, deterministic). Prometheus alerts on `veritygate_cost_usd_total` rate and `veritygate_latency_ms` P95. Future: per-tenant rate limits at the ALB/Container App ingress. |
-
-### T5 — Provider key exfiltration (Information Disclosure)
-
-| | |
-|---|---|
-| **Risk** | API keys leaked through logs, env dumps, or container escape. |
-| **Impact** | High — unauthorized spend, data exposure. |
-| **Mitigation** | Keys stored in secrets manager (GitHub Actions secrets, AWS Secrets Manager / Azure Key Vault), never in source or images. `.env` is git-ignored. CloudWatch/Log Analytics redact known key patterns. Container runs as non-root with read-only FS. |
-
-### T6 — Evaluation bypass via LLM judge manipulation (Elevation of Privilege)
-
-| | |
-|---|---|
-| **Risk** | If the LLM judge is used, an adversary crafts output that tricks the judge into returning inflated scores. |
-| **Impact** | Medium — inflated scores could auto-approve a borderline response. |
-| **Mitigation** | The judge only *scores*; it does not decide the gate. Even inflated scores are bounded by the deterministic gate rules. Citation coverage is always a structural (non-LLM) check. When the judge is unavailable or returns unparseable output, the system falls back to the heuristic — never silently passes. |
-
-### T7 — Unauthorized review actions (Spoofing, Elevation of Privilege)
-
-| | |
-|---|---|
-| **Risk** | An unauthenticated actor approves or rejects decisions in the review queue. |
-| **Impact** | High — governance decisions made without accountability. |
-| **Mitigation** | Current: `reviewer` field is caller-supplied (suitable for internal single-tenant). Production hardening: integrate with OIDC/SSO at the ingress, validate JWT claims, and record the authenticated principal. The original `gate_status` remains in the hash chain regardless of the review. |
-
-### T8 — Supply chain compromise (Tampering)
-
-| | |
-|---|---|
-| **Risk** | Malicious dependency injected via pip, npm, or container base image. |
-| **Impact** | High — arbitrary code execution in the gateway. |
-| **Mitigation** | Pinned dependency versions in `requirements.txt` and `pnpm-lock.yaml`. GitHub Dependabot enabled. Multi-stage Docker builds with minimal runtime images (`python:3.11-slim`, `node:20-alpine`). Container scanning in CI (future: Trivy/Snyk step). |
-
----
-
-## Residual risks (accepted, documented)
-
-- **No RBAC or multi-tenancy** — by design (see Design non-goals). Deploy one instance per tenant or add an auth layer.
-- **Heuristic embeddings** — deterministic but low-fidelity. A swap to a real model improves scoring accuracy but does not weaken the gate's determinism.
-- **SQLite in dev** — no encryption at rest; production Postgres uses TLS and managed encryption.
-
----
-
-## Review cadence
-
-This threat model should be revisited when:
-- A new provider or evaluator is added.
-- Networking changes (multi-region, public exposure).
-- RBAC or multi-tenancy is introduced.
-
----
-
-Built & designed by **Deciwa**.
+Revisit these assumptions when introducing another tenant, a live provider, an authenticated reviewer population or multiple API replicas. See the [architecture](ARCHITECTURE.md) for what each ledger entry covers and the [security policy](../SECURITY.md) for private disclosure.

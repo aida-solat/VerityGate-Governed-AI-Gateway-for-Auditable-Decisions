@@ -1,188 +1,74 @@
-# VerityGate Architecture
+# VerityGate architecture
 
-> Built & designed by **Deciwa**.
-
-This document explains _why_ VerityGate is structured the way it is. The guiding
-idea is simple and load-bearing:
-
-> **An LLM is a component in a governed decision pipeline, not the decision
-> maker.** The model may explain and even score, but a deterministic gate —
-> not the model — decides whether a high-risk output is approved.
-
-## System overview (development)
+VerityGate makes a release decision after a provider returns an answer. The central interface is `POST /ai/complete`. Its response links the caller to a ledger record via `decision_id`. The dashboard uses the same HTTP interface as any other client.
 
 ```mermaid
-flowchart TB
-    subgraph Client
-      UI[Next.js dashboard]
-    end
-    subgraph Gateway[FastAPI Gateway]
-      direction TB
-      CACHE[Semantic cache<br/>scope-partitioned]
-      ROUTER[Provider router<br/>risk-aware]
-      RAGR[RAG retriever<br/>hybrid dense+sparse]
-      EVAL[Evaluation pipeline]
-      JUDGE[LLM-as-judge<br/>optional]
-      POLICY[Policy-as-code<br/>YAML registry]
-      GATE[Risk gate<br/>deterministic]
-      LEDGER[(Decision ledger<br/>hash chain)]
-    end
-    subgraph Providers
-      MOCK[Mock]
-      OAI[OpenAI]
-      ANT[Anthropic]
-    end
-
-    UI -->|/ai/complete| CACHE --> ROUTER --> RAGR --> EVAL
-    ROUTER --> MOCK & OAI & ANT
-    EVAL --> JUDGE
-    POLICY --> EVAL
-    EVAL --> GATE --> LEDGER
-    LEDGER -->|/ledger, /ledger/verify| UI
+flowchart LR
+    UI[Dashboard or API client] --> R[Resolve provider and domain policy]
+    R --> C{Allowed answer in scope?}
+    C -->|Miss| E[Retrieve evidence]
+    E --> M[Call provider]
+    M --> S[Score the output]
+    S --> G[Apply risk gate]
+    G --> L[(Decision ledger)]
+    C -->|Hit| L
+    L --> D[Decision response]
+    L -->|Needs review| Q[Review queue]
+    Q --> H[Record human outcome]
+    H --> L
 ```
 
-## Production deployment architecture
+## Routing and evidence
 
-```mermaid
-flowchart TB
-    subgraph Internet
-        USER[Client / Dashboard]
-    end
-    subgraph Cloud["AWS ECS/Fargate  or  Azure Container Apps"]
-        direction TB
-        ALB[ALB / Ingress<br/>TLS termination]
-        subgraph Backend["Backend (Fargate / Container App)"]
-            direction TB
-            APP[FastAPI<br/>VerityGate]
-            OTEL_SDK[OTEL SDK<br/>auto-instrumentation]
-        end
-    end
-    subgraph Data["Managed data stores"]
-        PG[(Postgres 16<br/>+ pgvector)]
-        REDIS[(Redis 7<br/>semantic cache)]
-    end
-    subgraph Observability["Observability"]
-        OTEL_COL[OTEL Collector]
-        PROM[Prometheus]
-        GRAF[Grafana]
-        LOGS[CloudWatch /<br/>Log Analytics]
-    end
-    subgraph LLMs["LLM Providers"]
-        OAI2[OpenAI API]
-        ANT2[Anthropic API]
-    end
+The router registers a mock provider and adds OpenAI or Anthropic when the corresponding API key is configured. The default `risk` strategy favors cost for low risk, a quality/cost calculation for medium risk and quality for high risk. The router uses static provider profiles. A completion error from the selected provider propagates to the caller. The optional judge has its own fallback behavior.
 
-    USER -->|HTTPS| ALB --> APP
-    APP --> PG
-    APP --> REDIS
-    APP -->|httpx| OAI2 & ANT2
-    OTEL_SDK --> OTEL_COL
-    OTEL_COL --> PROM
-    PROM --> GRAF
-    APP -->|stdout/json| LOGS
+Retrieval filters the in-memory evidence store by domain, then ranks documents using 60% hashed-vector cosine similarity and 40% keyword overlap. Up to three positive-scoring matches become citations. The four bundled documents cover underwriting and cold-chain logistics. A domain can have a policy even when it has no seeded evidence. PostgreSQL stores the decision ledger in Compose. The demo evidence index stays in application memory.
 
-    classDef managed fill:#1e40af,stroke:#3b82f6,color:#fff;
-    classDef obs fill:#7c3aed,stroke:#a78bfa,color:#fff;
-    class PG,REDIS managed;
-    class OTEL_COL,PROM,GRAF,LOGS obs;
-```
+## Evaluation and release
 
-## Components
+At startup the API loads domain policies from YAML. Unknown or absent domains resolve to the default policy for evaluation. Each policy provides thresholds for faithfulness, citation coverage and policy compliance, plus citation requirements and banned phrases. The response exposes the policy name, judge and failed checks. See the [policy files](../backend/app/governance/policies) and [evaluator](../backend/app/evaluation/pipeline.py).
 
-### 1. Provider router (`app/providers/`)
+The offline evaluator measures output/evidence similarity, the fraction of sentences similar to a citation and banned-phrase matches. With `USE_LLM_JUDGE=true`, the selected provider can supply faithfulness and compliance scores. If its verdict cannot be used, the gateway runs the heuristic evaluator. Citation coverage and banned-phrase checks run in either mode.
 
-Selects a provider by strategy (`risk` | `cost` | `latency` | `quality`) and
-the request's risk level. A deterministic, dependency-free **mock provider**
-is always registered as a fallback, so the system runs and tests without any
-API keys. Real providers (`openai`, `anthropic`) activate only when their keys
-are present. `BaseProvider` is the seam — adding a provider is one class.
+| Risk | All checks pass | One ordinary failure | Multiple ordinary failures | Any banned phrase |
+| --- | --- | --- | --- | --- |
+| Low | allowed | warned | warned | rejected |
+| Medium | allowed | warned | needs_review | rejected |
+| High | allowed | needs_review | needs_review | rejected |
 
-### 2. RAG retrieval (`app/rag/`)
+`allowed` and `warned` return the generated text. `needs_review` and `rejected` return a withholding message. The raw output is retained in the database. The rule matrix lives in the [risk gate](../backend/app/governance/risk.py).
 
-`EvidenceStore.search` computes a **hybrid score**:
+## Cache and accounting
 
-```
-score = alpha * cosine(dense) + (1 - alpha) * keyword_overlap(sparse)
-```
+Only allowed answers enter the semantic cache. The scope includes domain, effective policy, risk, retrieval setting, requested and selected provider, selected model when available, judge setting and application version. Within a scope, matching uses cosine similarity with a configurable threshold (default 0.92). On a hit, the gateway reuses the answer, citations and scores, records the incoming prompt under a new ID, marks the row cached and records zero incremental model cost.
 
-with optional per-domain metadata filtering. The retriever turns ranked
-documents into `Citation`s and a context string. The store interface is where
-pgvector/Chroma would plug in unchanged; embeddings are deterministic and
-hashing-based so there are no external calls in the default build.
+Local development uses process memory. Setting `REDIS_URL` selects the shared Redis adapter. A Redis read error behaves as a miss, and a failed cache write leaves the committed decision intact. The implementation scans entries within a scope. Cache lifetime and invalidation on source-document changes need an explicit policy before using a changing corpus. Provider cost values are estimates for the completion call. They exclude separate judge calls.
 
-### 3. Semantic cache (`app/cache.py`)
+## Ledger and human review
 
-An embedding-similarity cache (cosine ≥ threshold), **partitioned by a
-governance scope** built from `domain | risk_level | use_rag | provider`. This
-prevents a governance leak: a cached answer generated under one policy can
-never be served for a different policy, even for an identical prompt. Only
-clean, auto-`allowed` responses are cached.
+Each entry stores the prompt, output, evidence text, provider, scores, timestamps and original gate. Its digest links the preceding decision digest, an input digest (prompt, risk and domain), the digest of the original citation list, the output digest and the original gate.
 
-### 4. Evaluation (`app/evaluation/`)
+`GET /ledger/verify` recalculates the input and output digests and checks the predecessor links and decision digests in creation order. It uses the stored citation digest. Review metadata, evaluation scores and raw evidence text are outside the recomputation. Verification describes the current database snapshot. The reference deployment has no external audit checkpoint and assumes one ledger writer. Multi-worker deployments need serialized appends before relying on chain order.
 
-Produces three scores in `[0,1]`: **faithfulness**, **citation coverage**, and
-**policy compliance**, plus a list of failed checks. Two modes:
+The dashboard lists `needs_review` records and supports approve or reject. The API also accepts eligible `warned` records and supports `override` with a correction annotation. A review changes the effective `status` and records the supplied reviewer, action, note and time. The original `gate_status` stays in the chain. Reviewer identity is caller-supplied.
 
-- **Heuristic (default):** offline, deterministic, no external calls.
-- **LLM-as-judge (opt-in):** an LLM scores faithfulness and policy compliance;
-  citation coverage stays a deterministic structural check. On any failure
-  (no provider, network error, unparseable output) it **falls back to the
-  heuristic automatically**, so governance never silently degrades.
+## Design trade-offs
 
-Crucially, the judge only _scores_. It never decides the gate outcome.
+| Decision | Operational consequence | When to revisit |
+| --- | --- | --- |
+| Keep policy thresholds and release rules separate from the evaluator | The same scores and risk level produce a repeatable gate outcome. Threshold changes can shift the volume of human reviews. | Calibrate against labeled cases when adding a domain or changing the judge. |
+| Commit the ledger row before returning a response, including on cache hits | Every successful completion ID can be looked up. A database write failure also prevents an otherwise usable answer from being served. | If the API needs an availability target that allows deferred auditing, define the delivery and recovery guarantees first. |
+| Keep the original gate and the effective review status in one decision record | A reviewer can resolve a case while the original gate remains visible. The current schema records one resolution. | Add a separate review-event history if the workflow needs appeals, multiple reviewers or authenticated sign-off. |
 
-### 5. Policy-as-code (`app/governance/policies/*.yaml`)
+## Implementation map
 
-Per-domain thresholds and banned claims live in version-controlled YAML, loaded
-into a registry and resolved per request (falling back to `default`). The same
-grounded answer can be `allowed` under one policy and withheld under a stricter
-one — **policy, not code, decides**. Loaded policies are auditable at
-`GET /policies`.
-
-### 6. Risk gate (`app/governance/risk.py`)
-
-A pure function of evaluation scores + risk level → one of `allowed`,
-`warned`, `needs_review`, `rejected`. Deterministic and reproducible: same
-inputs always yield the same gate decision. This is the heart of the
-governance guarantee.
-
-### 7. Decision ledger (`app/governance/ledger.py`)
-
-Every decision is recorded as a hash-chained entry. `decision_hash` links to
-the previous entry, so any post-hoc edit to content or ordering is detectable.
-`verify_chain` recomputes artifact hashes from the raw stored fields (catching
-content edits) and re-validates the chain linkage (catching reordering or hash
-tampering). The immutable `gate_status` is hashed; human-review fields are
-mutable metadata layered on top.
-
-### 8. Human-in-the-loop (`app/api/review.py`)
-
-`needs_review` decisions enter a queue. A reviewer can **approve**, **override**
-(with a corrected output), or **reject**, with an optional note. The original
-deterministic `gate_status` remains in the hash chain; the review is recorded
-as additional, attributable metadata.
-
-## Request lifecycle
-
-1. Build the cache scope; return a cached artifact on an in-scope hit.
-2. Route to a provider based on strategy + risk.
-3. Retrieve hybrid evidence and citations (unless `use_rag=false`).
-4. Call the model (real or mock).
-5. Evaluate against the resolved per-domain policy (heuristic or LLM judge).
-6. Apply the deterministic risk gate.
-7. Record the decision in the tamper-evident ledger.
-8. Cache only clean `allowed` responses, scoped to their governance context.
-
-## Design principles
-
-- **Determinism at the gate.** Reproducibility and auditability beat cleverness.
-- **Interface seams everywhere.** Embeddings, store, providers, and judge are
-  swap-in points for production-grade implementations.
-- **Fail safe, not silent.** When the judge is unavailable, fall back; never
-  degrade governance without a trace.
-- **Small on purpose.** No multi-tenancy, RBAC, or queues — the value is the
-  governance core, not feature breadth.
-
----
-
-Built & designed by **Deciwa**.
+| Concern | Source |
+| --- | --- |
+| Request orchestration and cache path | [Gateway service](../backend/app/service.py) |
+| Schemas and response fields | [Pydantic models](../backend/app/schemas) |
+| Model selection and adapters | [Providers](../backend/app/providers) |
+| Evidence store and ranking | [Retrieval](../backend/app/rag) |
+| Recording and verifying decisions | [Ledger](../backend/app/governance/ledger.py) |
+| Review eligibility and updates | [Review API](../backend/app/api/review.py) |
+| Browser workflow | [Dashboard](../frontend/app/page.tsx) |
+| Local stack and cloud templates | [Deployment guide](DEPLOYMENT.md) |

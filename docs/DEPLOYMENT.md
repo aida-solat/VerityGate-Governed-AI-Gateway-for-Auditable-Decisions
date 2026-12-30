@@ -1,207 +1,68 @@
-# Deployment Guide
+# Running and deploying VerityGate
 
-> Built & designed by **Deciwa**.
+For a screen-share demo, use the [two-process quickstart](../README.md#run-locally). It runs with SQLite and an in-memory cache. Compose adds PostgreSQL, Redis and observability. The Terraform directories describe optional backend infrastructure for AWS and Azure.
 
-This guide covers deploying VerityGate to production on **AWS ECS/Fargate** or
-**Azure Container Apps**, with managed Postgres (pgvector), Redis, and the
-full observability stack.
+## Local Compose stack
 
----
-
-## Prerequisites
-
-- Docker and Docker Compose (local testing)
-- Terraform >= 1.5
-- AWS CLI or Azure CLI (depending on target cloud)
-- GitHub repository with Actions enabled
-- Container registry (GHCR is preconfigured in CI; ECR/ACR for cloud-native)
-
----
-
-## Local (docker-compose)
-
-The fastest way to run the full production-like stack locally:
+From the repository root, with Docker running:
 
 ```bash
-docker compose up --build
+docker compose up -d --build
+docker compose ps
+curl -fsS http://127.0.0.1:3009/api/health
+curl -fsS http://127.0.0.1:8009/ledger/verify
 ```
 
-This starts:
-- **Backend** on `http://localhost:8009` (Postgres, Redis, OTEL enabled)
-- **Frontend** on `http://localhost:3009`
-- **Postgres + pgvector** on port 5432
-- **Redis** on port 6379
-- **OTEL Collector** → Prometheus metrics
-- **Prometheus** on `http://localhost:9090`
-- **Grafana** on `http://localhost:3000` (admin/admin, auto-provisioned dashboard)
+| Service | Local address | What to check |
+| --- | --- | --- |
+| Dashboard | [Port 3009](http://127.0.0.1:3009/) | The header shows the ledger verification result. |
+| API | [Port 8009](http://127.0.0.1:8009/docs) | Interactive endpoint schemas and requests. |
+| PostgreSQL / Redis | `127.0.0.1:5432` / `127.0.0.1:6379` | Compose waits for both health checks before starting the API. |
+| Prometheus | [Targets](http://127.0.0.1:9090/targets) | The backend exposes application metrics at `/metrics`. |
+| Grafana | [Governance Overview](http://127.0.0.1:3000/d/veritygate-overview/) | Provisioned dashboard. Run several completions to populate the charts. |
+| OpenTelemetry Collector | `4317` gRPC, `4318` HTTP, `8888` metrics | Backend spans are exported to the collector log. |
 
----
+The Compose port mappings bind to loopback. Grafana allows anonymous viewing and has local admin credentials `admin/admin`. Local PostgreSQL data persists in the `pg_data` named volume. Stop the stack with `docker compose down` to preserve the ledger. The two-process SQLite ledger and the Compose PostgreSQL ledger are independent.
 
-## AWS ECS/Fargate
+If a port is already in use, stop the conflicting demo process or change the **host** port in Compose. Keep the service ports and internal hostnames intact. If the page loads but the API panel fails, check `/api/health` through the dashboard, then inspect `docker compose logs backend frontend`.
 
-### 1. Create ECR repository
+## Runtime configuration
+
+For a native run, start in `backend/` so the app can read `backend/.env`. Copy the [example environment](../backend/.env.example) if overrides are needed. For Compose, set overrides on the backend service.
+
+| Setting | Default and behavior |
+| --- | --- |
+| `DATABASE_URL` | Local SQLite file. Compose uses a `postgresql+psycopg` connection. |
+| `REDIS_URL` | Empty selects in-memory caching. Compose uses `redis://redis:6379/0`. |
+| `ROUTING_STRATEGY` | `risk`. Other options are `cost`, `latency` and `quality`. |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Empty by default. Setting a key registers that provider. Verify account access to the configured model before using it. |
+| `USE_LLM_JUDGE` | False. When enabled, the chosen provider scores the output if it can return a usable verdict. |
+| `CACHE_SIMILARITY_THRESHOLD` | 0.92 within the effective governance scope. |
+| `OTEL_ENABLED`, `OTEL_EXPORTER_ENDPOINT` | Tracing is off in native development. Compose uses the collector on port 4317. |
+| `BACKEND_URL` | Frontend proxy target. Local development defaults to `http://127.0.0.1:8009`. Production builds capture the rewrite destination at build time. Compose passes `http://backend:8009` as a build argument. Rebuild the frontend image when changing it. |
+
+Thresholds and banned phrases for bundled domains live in [policy YAML](../backend/app/governance/policies). Restart the backend after editing these files. The `MIN_*` environment settings supply a baseline only if the default YAML policy is absent.
+
+## Cloud templates
+
+| Target | Included | Operator-supplied prerequisites |
+| --- | --- | --- |
+| [AWS](../infra/aws) | ECS/Fargate backend, HTTP ALB, VPC, RDS PostgreSQL, ElastiCache and CloudWatch | Existing S3 state bucket and backend image in ECR, `ecr_repo_url`, `db_password`, ingress TLS, access controls and a reachable telemetry endpoint |
+| [Azure](../infra/azure) | Backend Container App, PostgreSQL Flexible Server, Redis and Log Analytics | Existing Azure state storage and backend image in ACR, subscription selection, `acr_login_server`, `db_password`, registry pull identity, database connectivity and a reachable telemetry endpoint |
+
+Both templates provision the API. Host the dashboard separately and build it with the API's reachable address. Update sample resource names, set up private secrets and state access, and use one backend worker for the current ledger implementation. The Azure `backend_url` output already includes `https://`. The AWS `alb_dns` output is a hostname.
+
+To check the templates locally without opening remote state or creating resources, run these commands from either Terraform directory:
 
 ```bash
-aws ecr create-repository --repository-name veritygate-backend
+terraform init -backend=false -lockfile=readonly
+terraform validate
 ```
 
-### 2. Build and push image
+For an actual environment, configure its state backend and variables, run a separate initialization and review the plan with the deployment owner. The [threat model](THREAT_MODEL.md) lists controls still required for shared or regulated data.
 
-```bash
-aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin <account-id>.dkr.ecr.us-east-1.amazonaws.com
-docker build -t veritygate-backend ./backend
-docker tag veritygate-backend:latest <account-id>.dkr.ecr.us-east-1.amazonaws.com/veritygate-backend:latest
-docker push <account-id>.dkr.ecr.us-east-1.amazonaws.com/veritygate-backend:latest
-```
+## CI and observability
 
-### 3. Deploy infrastructure with Terraform
+The [GitHub Actions workflow](../.github/workflows/ci.yml) runs backend tests and frontend lint/build. Successful pushes to `main` publish backend and frontend images to GHCR with the commit SHA and `latest` tags. Cloud deployment is a separate operator action.
 
-```bash
-cd infra/aws
-terraform init
-terraform plan -var="db_password=<secure-password>" -var="ecr_repo_url=<account-id>.dkr.ecr.us-east-1.amazonaws.com/veritygate-backend"
-terraform apply
-```
-
-This creates:
-- VPC with public/private subnets + NAT
-- RDS Postgres 16 (pgvector-compatible)
-- ElastiCache Redis 7.2
-- ECS Fargate cluster + service (2 tasks, ALB)
-- CloudWatch log group
-
-### 4. Verify
-
-```bash
-curl http://$(terraform output -raw alb_dns)/health
-# {"status": "ok"}
-```
-
-### 5. Enable pgvector extension
-
-Connect to RDS and run:
-```sql
-CREATE EXTENSION IF NOT EXISTS vector;
-```
-
----
-
-## Azure Container Apps
-
-### 1. Create Container Registry
-
-```bash
-az acr create --name veritygate --resource-group veritygate-rg --sku Basic
-az acr login --name veritygate
-```
-
-### 2. Build and push image
-
-```bash
-docker build -t veritygate.azurecr.io/veritygate-backend ./backend
-docker push veritygate.azurecr.io/veritygate-backend:latest
-```
-
-### 3. Deploy infrastructure with Terraform
-
-```bash
-cd infra/azure
-terraform init
-terraform plan -var="db_password=<secure-password>" -var="acr_login_server=veritygate.azurecr.io"
-terraform apply
-```
-
-This creates:
-- Resource group
-- Azure Database for PostgreSQL Flexible Server (pgvector enabled)
-- Azure Cache for Redis
-- Log Analytics workspace
-- Container App Environment + backend app (auto-scaling 1–5 replicas)
-
-### 4. Verify
-
-```bash
-curl https://$(terraform output -raw backend_url)/health
-# {"status": "ok"}
-```
-
----
-
-## CI/CD (GitHub Actions)
-
-The workflow (`.github/workflows/ci.yml`) runs automatically:
-
-1. **On pull request**: run pytest + frontend lint/build.
-2. **On push to main**: build Docker images → push to GHCR → deploy.
-
-To enable deployment:
-1. Set repository secrets: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (AWS) or `AZURE_CREDENTIALS` (Azure).
-2. Uncomment the relevant deploy step in the workflow.
-3. Push to `main`.
-
----
-
-## Observability
-
-### Prometheus metrics
-
-The backend exposes `/metrics` (Prometheus text format) with:
-- `veritygate_requests_total` (by provider, risk_level)
-- `veritygate_gate_outcomes_total` (by status)
-- `veritygate_eval_failures_total` (by check)
-- `veritygate_cache_hits_total`
-- `veritygate_cost_usd_total` (by provider)
-- `veritygate_latency_ms` (histogram)
-
-### Grafana
-
-Auto-provisioned dashboard at `http://localhost:3000` (docker-compose) showing:
-- Requests/min by provider
-- Gate outcomes/min
-- P95 latency
-- Cumulative cost
-- Cache hit rate
-- Eval failures
-
-### OpenTelemetry traces
-
-When `OTEL_ENABLED=true`, distributed traces cover:
-- FastAPI request handling
-- SQLAlchemy queries
-- httpx provider calls
-- Redis cache operations
-
-Traces export via OTLP gRPC to the collector. Plug in Jaeger, Tempo, or any
-OTLP-compatible backend.
-
----
-
-## Environment variables (production)
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `DATABASE_URL` | yes | `postgresql+psycopg://user:pass@host/db` |
-| `REDIS_URL` | yes | `redis://host:6379/0` or `rediss://` for TLS |
-| `OTEL_ENABLED` | no | `true` to enable tracing |
-| `OTEL_EXPORTER_ENDPOINT` | no | OTLP gRPC endpoint (default `localhost:4317`) |
-| `OPENAI_API_KEY` | no | Enables OpenAI provider |
-| `ANTHROPIC_API_KEY` | no | Enables Anthropic provider |
-| `USE_LLM_JUDGE` | no | `true` to enable LLM-as-judge scoring |
-| `ROUTING_STRATEGY` | no | `risk` / `cost` / `latency` / `quality` |
-| `ENVIRONMENT` | no | `production` / `development` |
-
----
-
-## Security hardening checklist
-
-- [ ] TLS termination at ALB/ingress (HTTPS only)
-- [ ] Secrets in AWS Secrets Manager / Azure Key Vault (not env vars in task def)
-- [ ] Database connections via private subnet only
-- [ ] Redis AUTH enabled + TLS (`rediss://`)
-- [ ] Container runs as non-root user
-- [ ] Enable GitHub Dependabot + container scanning
-- [ ] Review [THREAT_MODEL.md](THREAT_MODEL.md)
-
----
-
-Built & designed by **Deciwa**.
+Prometheus scrapes request counts, gate outcomes, failed checks, cache hits, estimated completion cost and a latency histogram. Review actions have separate outcome labels. Grafana reads Prometheus. The local collector logs traces, and a production trace store requires a configured exporter.

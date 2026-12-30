@@ -1,7 +1,7 @@
 """Shared singletons + FastAPI dependencies."""
 from collections.abc import Generator
 
-from ..cache import SemanticCache
+from ..cache_redis import create_cache
 from ..config import get_settings
 from ..db import SessionLocal
 from ..governance.policy import PolicyRegistry, load_policies
@@ -14,7 +14,7 @@ _settings = get_settings()
 _store = seed_demo_store()
 _router = ProviderRouter(_settings)
 _retriever = Retriever(_store)
-_cache = SemanticCache(_settings.cache_similarity_threshold)
+_cache = create_cache(_settings.cache_similarity_threshold)
 _policies = load_policies(_settings)
 _gateway = Gateway(_settings, _router, _retriever, _cache, _policies)
 

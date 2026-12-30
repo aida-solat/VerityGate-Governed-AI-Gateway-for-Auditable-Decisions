@@ -1,8 +1,7 @@
 """Tamper-evident decision ledger.
 
-Every AI-assisted decision is recorded as an immutable, hash-chained entry.
-Each entry's decision_hash links to the previous entry's hash, so any
-post-hoc mutation of history is detectable (verify_chain).
+The chain links the input and output digests, citation digest, original gate
+outcome and predecessor. Reviewer annotations are stored separately.
 """
 from __future__ import annotations
 
@@ -142,7 +141,7 @@ def verify_chain(db: Session) -> dict:
         expected = chain_hash(
             prev_hash, rec.input_hash, rec.evidence_hash, rec.output_hash, rec.gate_status
         )
-        if expected != rec.decision_hash:
+        if rec.prev_hash != prev_hash or expected != rec.decision_hash:
             return {"valid": False, "broken_at": rec.decision_id,
                     "reason": "chain broken", "entries": len(recs)}
         prev_hash = rec.decision_hash

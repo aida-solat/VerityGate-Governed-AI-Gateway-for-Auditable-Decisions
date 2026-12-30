@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Optional
+from uuid import uuid4
 
 import numpy as np
 
@@ -33,7 +34,7 @@ def _get_redis():
 
 
 class RedisSemanticCache:
-    """Scope-partitioned semantic cache backed by Redis sorted sets."""
+    """Scope-partitioned semantic cache backed by Redis hashes."""
 
     PREFIX = "vg:cache:"
 
@@ -73,7 +74,7 @@ class RedisSemanticCache:
             r = _get_redis()
             key = self._key(scope)
             vec = embed(prompt).tolist()
-            entry_id = f"{len(r.hgetall(key)):06d}"
+            entry_id = uuid4().hex
             r.hset(key, entry_id, json.dumps({"vec": vec, "payload": payload}))
         except Exception:
             logger.warning("Redis cache write failed", exc_info=True)
@@ -83,7 +84,7 @@ def create_cache(threshold: float):
     """Factory: returns RedisSemanticCache if redis_url is set, else in-memory."""
     settings = get_settings()
     if settings.redis_url:
-        logger.info("Using Redis-backed semantic cache at %s", settings.redis_url)
+        logger.info("Using Redis-backed semantic cache")
         return RedisSemanticCache(threshold)
     else:
         from .cache import SemanticCache

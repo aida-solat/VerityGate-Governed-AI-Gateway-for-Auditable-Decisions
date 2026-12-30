@@ -44,6 +44,13 @@ export interface CompletionResponse {
   created_at: string;
 }
 
+export interface ChainVerification {
+  valid: boolean;
+  entries: number;
+  broken_at: string | null;
+  reason?: string;
+}
+
 export interface LedgerEntry {
   decision_id: string;
   status: GateStatus;
@@ -90,7 +97,7 @@ export const api = {
     }).then(j<CompletionResponse>),
   policies: () => fetch(`${BASE}/policies`).then(j<DomainPolicy[]>),
   ledger: () => fetch(`${BASE}/ledger?limit=100`).then(j<LedgerEntry[]>),
-  verify: () => fetch(`${BASE}/ledger/verify`).then(j<any>),
+  verify: () => fetch(`${BASE}/ledger/verify`).then(j<ChainVerification>),
   reviewQueue: () => fetch(`${BASE}/review/queue`).then(j<LedgerEntry[]>),
   review: (
     id: string,

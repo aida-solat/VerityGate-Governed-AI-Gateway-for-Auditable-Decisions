@@ -2,13 +2,17 @@
 
 route -> retrieve -> complete -> evaluate -> gate -> ledger -> observe
 """
+import time
 import uuid
 from datetime import datetime
 
 from sqlalchemy.orm import Session
 
+from . import __version__
 from .cache import SemanticCache
+from .cache_redis import RedisSemanticCache
 from .config import Settings
+from .core.hashing import stable_hash
 from .evaluation import judge as llm_judge
 from .evaluation import pipeline as evaluation
 from .governance import ledger
@@ -22,14 +26,15 @@ from .observability import (
     LATENCY,
     REQUESTS,
 )
+from .providers.base import BaseProvider
 from .providers.router import ProviderRouter
-from .rag.retriever import Retriever
-from .schemas import CompletionRequest, CompletionResponse, GateStatus
+from .rag.retriever import Retriever, format_context
+from .schemas import CompletionRequest, CompletionResponse, DomainPolicy, GateStatus
 
 
 class Gateway:
     def __init__(self, settings: Settings, router: ProviderRouter,
-                 retriever: Retriever, cache: SemanticCache,
+                 retriever: Retriever, cache: SemanticCache | RedisSemanticCache,
                  policies: PolicyRegistry) -> None:
         self.settings = settings
         self.router = router
@@ -38,37 +43,61 @@ class Gateway:
         self.policies = policies
 
     async def complete(self, req: CompletionRequest, db: Session) -> CompletionResponse:
-        import time
         start = time.perf_counter()
-
-        # 0. Semantic cache lookup (partitioned by governance scope so a
-        #    cached decision can never leak across domains/policies).
-        scope = f"{req.domain or ''}|{req.risk_level.value}|rag={req.use_rag}|{req.provider or ''}"
-        cached_payload = self.cache.get(req.prompt, scope=scope)
-        if cached_payload is not None:
-            CACHE_HITS.inc()
-            resp = CompletionResponse(**cached_payload)
-            resp.cached = True
-            resp.decision_id = uuid.uuid4().hex
-            resp.created_at = datetime.utcnow()
-            return resp
-
-        # 1. Route to a provider based on strategy + risk
         provider = self.router.select(req.risk_level, forced=req.provider)
+        policy = self.policies.resolve(req.domain)
+        scope = stable_hash([
+            __version__, req.domain, req.risk_level.value, req.use_rag, req.provider,
+            provider.profile.name, getattr(provider, "model", None),
+            self.settings.use_llm_judge, policy.model_dump(mode="json"),
+        ])
         REQUESTS.labels(provider=provider.profile.name, risk_level=req.risk_level.value).inc()
 
-        # 2. Retrieve evidence
+        payload = self.cache.get(req.prompt, scope=scope)
+        if payload is None:
+            response, raw_output = await self._generate(req, provider, policy)
+        else:
+            CACHE_HITS.inc()
+            response = CompletionResponse(**payload)
+            response.decision_id = uuid.uuid4().hex
+            response.created_at = datetime.utcnow()
+            response.cached = True
+            response.cost_usd = 0.0
+            raw_output = response.output  # Only allowed outputs enter the cache.
+
+        response.latency_ms = round((time.perf_counter() - start) * 1000, 2)
+        ledger.record_decision(
+            db,
+            decision_id=response.decision_id,
+            status=response.status,
+            risk_level=req.risk_level,
+            provider=response.provider,
+            domain=req.domain,
+            prompt=req.prompt,
+            output=raw_output,
+            evidence=format_context(response.citations),
+            citations=response.citations,
+            evaluation=response.evaluation,
+            cost_usd=response.cost_usd,
+            latency_ms=response.latency_ms,
+            cached=response.cached,
+        )
+        LATENCY.observe(response.latency_ms)
+        GATE_OUTCOMES.labels(status=response.status.value).inc()
+        if not response.cached and response.status == GateStatus.allowed:
+            self.cache.put(req.prompt, response.model_dump(mode="json"), scope=scope)
+        return response
+
+    async def _generate(
+        self, req: CompletionRequest, provider: BaseProvider, policy: DomainPolicy
+    ) -> tuple[CompletionResponse, str]:
         context, citations = ("", [])
         if req.use_rag:
             context, citations = self.retriever.retrieve(req.prompt, domain=req.domain)
 
-        # 3. Model call
         result = await provider.complete(req.prompt, context=context)
         COST.labels(provider=result.provider).inc(result.cost_usd)
 
-        # 4. Evaluate against the domain's policy-as-code (LLM judge if enabled,
-        #    otherwise the deterministic heuristic; judge failures fall back).
-        policy = self.policies.resolve(req.domain)
         evaluation_result = None
         if self.settings.use_llm_judge:
             evaluation_result = await llm_judge.llm_evaluate(
@@ -81,9 +110,7 @@ class Gateway:
         for check in evaluation_result.failed_checks:
             EVAL_FAILURES.labels(check=check.split()[0].split(":")[0]).inc()
 
-        # 5. Deterministic risk gate
         status = decide_gate(req.risk_level, evaluation_result)
-        GATE_OUTCOMES.labels(status=status.value).inc()
 
         # Blocked outputs are not surfaced verbatim to the caller.
         surfaced = result.text
@@ -93,31 +120,8 @@ class Gateway:
                 f"Failed checks: {', '.join(evaluation_result.failed_checks) or 'risk policy'}."
             )
 
-        latency_ms = (time.perf_counter() - start) * 1000
-        LATENCY.observe(latency_ms)
-
-        decision_id = uuid.uuid4().hex
-
-        # 6. Record in tamper-evident ledger
-        ledger.record_decision(
-            db,
-            decision_id=decision_id,
-            status=status,
-            risk_level=req.risk_level,
-            provider=result.provider,
-            domain=req.domain,
-            prompt=req.prompt,
-            output=result.text,
-            evidence=context,
-            citations=citations,
-            evaluation=evaluation_result,
-            cost_usd=result.cost_usd,
-            latency_ms=latency_ms,
-            cached=False,
-        )
-
         response = CompletionResponse(
-            decision_id=decision_id,
+            decision_id=uuid.uuid4().hex,
             status=status,
             output=surfaced,
             provider=result.provider,
@@ -125,13 +129,9 @@ class Gateway:
             citations=citations,
             evaluation=evaluation_result,
             cost_usd=result.cost_usd,
-            latency_ms=round(latency_ms, 2),
+            latency_ms=0.0,
             cached=False,
             created_at=datetime.utcnow(),
         )
 
-        # Only cache clean, auto-allowed responses, within their scope.
-        if status == GateStatus.allowed:
-            self.cache.put(req.prompt, response.model_dump(), scope=scope)
-
-        return response
+        return response, result.text

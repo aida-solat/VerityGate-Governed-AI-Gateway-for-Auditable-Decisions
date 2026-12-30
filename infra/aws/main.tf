@@ -70,14 +70,14 @@ resource "aws_security_group" "db" {
 
 # --- ElastiCache Redis ---
 resource "aws_elasticache_cluster" "redis" {
-  cluster_id           = "veritygate-cache"
-  engine               = "redis"
-  engine_version       = "7.2"
-  node_type            = var.redis_node_type
-  num_cache_nodes      = 1
-  port                 = 6379
-  subnet_group_name    = aws_elasticache_subnet_group.main.name
-  security_group_ids   = [aws_security_group.redis.id]
+  cluster_id         = "veritygate-cache"
+  engine             = "redis"
+  engine_version     = "7.2"
+  node_type          = var.redis_node_type
+  num_cache_nodes    = 1
+  port               = 6379
+  subnet_group_name  = aws_elasticache_subnet_group.main.name
+  security_group_ids = [aws_security_group.redis.id]
 
   tags = { Project = "VerityGate" }
 }
@@ -135,9 +135,9 @@ resource "aws_ecs_task_definition" "backend" {
   execution_role_arn       = aws_iam_role.ecs_exec.arn
 
   container_definitions = jsonencode([{
-    name      = "backend"
-    image     = "${var.ecr_repo_url}:latest"
-    essential = true
+    name         = "backend"
+    image        = "${var.ecr_repo_url}:latest"
+    essential    = true
     portMappings = [{ containerPort = 8009, protocol = "tcp" }]
     environment = [
       { name = "DATABASE_URL", value = "postgresql+psycopg://${aws_db_instance.postgres.username}:${var.db_password}@${aws_db_instance.postgres.endpoint}/${aws_db_instance.postgres.db_name}" },
@@ -236,7 +236,7 @@ resource "aws_security_group" "alb" {
 resource "aws_iam_role" "ecs_exec" {
   name = "veritygate-ecs-exec"
   assume_role_policy = jsonencode({
-    Version = "2012-10-17"
+    Version   = "2012-10-17"
     Statement = [{ Effect = "Allow", Principal = { Service = "ecs-tasks.amazonaws.com" }, Action = "sts:AssumeRole" }]
   })
 }

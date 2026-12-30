@@ -40,8 +40,8 @@ def submit_review(
         rec.status = GateStatus.allowed.value
         if req.corrected_output:
             # The original output stays immutable (it is hashed into the
-            # chain). The human correction is recorded as a verifiable
-            # annotation so audit history is never rewritten.
+            # chain). The human correction is recorded as a review
+            # annotation alongside the original decision.
             note = (
                 f"{note or ''} | corrected_output_hash="
                 f"{stable_hash(req.corrected_output)} | corrected_output="

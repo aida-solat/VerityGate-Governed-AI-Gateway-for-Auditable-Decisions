@@ -36,9 +36,10 @@
     },
     {
       "title": "Cache Hit Rate",
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 } },
       "type": "gauge",
       "datasource": "Prometheus",
-      "targets": [{ "expr": "rate(veritygate_cache_hits_total[5m]) / rate(veritygate_requests_total[5m])" }],
+      "targets": [{ "expr": "sum(rate(veritygate_cache_hits_total[5m])) / sum(rate(veritygate_requests_total[5m]))" }],
       "gridPos": { "h": 4, "w": 6, "x": 12, "y": 8 }
     },
     {

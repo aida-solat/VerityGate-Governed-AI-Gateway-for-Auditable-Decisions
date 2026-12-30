@@ -19,26 +19,9 @@ backend/   FastAPI service (providers, RAG, evaluation, governance, ledger)
 frontend/  Next.js 14 dashboard (Radix UI + Tailwind)
 ```
 
-The backend uses **micromamba** for environments and the frontend uses
-**pnpm**. Please use these rather than pip/npm to keep lockfiles consistent.
-
 ## Local setup
 
-Backend:
-
-```bash
-cd backend
-micromamba create -y -f environment.yml      # env "veritygate" (Python 3.11)
-micromamba run -n veritygate uvicorn app.main:app --port 8009
-```
-
-Frontend:
-
-```bash
-cd frontend
-pnpm install
-pnpm dev          # http://localhost:3009
-```
+Follow the [project quickstart](README.md#run-locally) for the Python 3.11 micromamba environment and the Node.js 20/pnpm dashboard. Use the [demo walkthrough](docs/DEMO.md) to check a change that affects decisions or human review.
 
 ## Before you open a pull request
 

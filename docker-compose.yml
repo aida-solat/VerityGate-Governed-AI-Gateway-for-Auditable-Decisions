@@ -3,7 +3,7 @@ services:
   backend:
     build: ./backend
     ports:
-      - "8009:8009"
+      - "127.0.0.1:8009:8009"
     environment:
       - DATABASE_URL=postgresql+psycopg://veritygate:veritygate@postgres:5432/veritygate
       - REDIS_URL=redis://redis:6379/0
@@ -19,9 +19,12 @@ services:
         condition: service_healthy
 
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://backend:8009
     ports:
-      - "3009:3009"
+      - "127.0.0.1:3009:3009"
     environment:
       - BACKEND_URL=http://backend:8009
     depends_on:
@@ -35,7 +38,7 @@ services:
       POSTGRES_PASSWORD: veritygate
       POSTGRES_DB: veritygate
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -46,7 +49,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -59,16 +62,16 @@ services:
     volumes:
       - ./infra/otel/otel-config.yaml:/etc/otel-config.yaml:ro
     ports:
-      - "4317:4317" # OTLP gRPC
-      - "4318:4318" # OTLP HTTP
-      - "8888:8888" # Collector metrics
+      - "127.0.0.1:4317:4317" # OTLP gRPC
+      - "127.0.0.1:4318:4318" # OTLP HTTP
+      - "127.0.0.1:8888:8888" # Collector metrics
 
   prometheus:
     image: prom/prometheus:v2.54.1
     volumes:
       - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     depends_on:
       - backend
       - otel-collector
@@ -76,7 +79,7 @@ services:
   grafana:
     image: grafana/grafana:11.2.2
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       GF_SECURITY_ADMIN_PASSWORD: admin
       GF_AUTH_ANONYMOUS_ENABLED: "true"

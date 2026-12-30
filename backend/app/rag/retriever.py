@@ -4,6 +4,10 @@ from ..schemas import Citation
 from .store import EvidenceStore
 
 
+def format_context(citations: list[Citation]) -> str:
+    return "\n".join(f"[{c.doc_id}] {c.snippet}" for c in citations)
+
+
 class Retriever:
     """Turns a query into ranked citations + a context string for the model."""
 
@@ -18,5 +22,4 @@ class Retriever:
             for s in scored
             if s.score > 0
         ]
-        context = "\n".join(f"[{c.doc_id}] {c.snippet}" for c in citations)
-        return context, citations
+        return format_context(citations), citations

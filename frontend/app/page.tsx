@@ -14,7 +14,7 @@ import {
   Gavel,
   ListChecks,
 } from "lucide-react";
-import { api, CompletionResponse, LedgerEntry } from "@/lib/api";
+import { api, ChainVerification, CompletionResponse, LedgerEntry } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -85,7 +85,7 @@ function Card({
 
 export default function Dashboard() {
   const [prompt, setPrompt] = useState(
-    "What credit score is considered high risk for underwriting?",
+    "Which applicants must be escalated to a senior underwriter?",
   );
   const [risk, setRisk] = useState("low");
   const [domain, setDomain] = useState("underwriting");
@@ -94,7 +94,7 @@ export default function Dashboard() {
   const [resp, setResp] = useState<CompletionResponse | null>(null);
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [queue, setQueue] = useState<LedgerEntry[]>([]);
-  const [verify, setVerify] = useState<any>(null);
+  const [verify, setVerify] = useState<ChainVerification | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { toast } = useToast();
 
@@ -108,6 +108,7 @@ export default function Dashboard() {
       setLedger(l);
       setQueue(q);
       setVerify(v);
+      setError(null);
     } catch (e: any) {
       setError(e.message);
     }
@@ -147,18 +148,20 @@ export default function Dashboard() {
     }
   };
 
-  const decide = async (id: string, decision: string, note?: string) => {
+  const decide = async (id: string, decision: string, reviewer: string, note?: string) => {
     try {
-      await api.review(id, { decision, reviewer: "console-user", note });
+      await api.review(id, { decision, reviewer, note });
       toast({
         title: `Review: ${decision}`,
-        description: "Recorded immutably in the audit ledger.",
+        description: "Reviewer and outcome saved to the decision record.",
         tone: decision === "approve" ? "success" : "error",
       });
       await refresh();
+      return true;
     } catch (e: any) {
       setError(e.message);
       toast({ title: "Review failed", description: e.message, tone: "error" });
+      return false;
     }
   };
 
@@ -168,9 +171,7 @@ export default function Dashboard() {
     const avgLat = total
       ? ledger.reduce((s, e) => s + e.latency_ms, 0) / total
       : 0;
-    const counts: Record<string, number> = {};
-    ledger.forEach((e) => (counts[e.status] = (counts[e.status] || 0) + 1));
-    return { total, cost, avgLat, counts };
+    return { total, cost, avgLat };
   }, [ledger]);
 
   return (
@@ -218,7 +219,7 @@ export default function Dashboard() {
 
         {error && (
           <div className="mb-4 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">
-            {error} — is the backend running on :8009?
+            {error}
           </div>
         )}
 
@@ -226,7 +227,7 @@ export default function Dashboard() {
         <div className="mb-8 grid grid-cols-2 gap-4 md:grid-cols-4">
           <Kpi
             icon={<Activity className="h-5 w-5" />}
-            label="Decisions"
+            label="Decisions (latest 100)"
             value={kpis.total.toString()}
           />
           <Kpi
@@ -253,6 +254,7 @@ export default function Dashboard() {
               Completion Playground
             </h2>
             <textarea
+              aria-label="Prompt"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               rows={4}
@@ -292,7 +294,7 @@ export default function Dashboard() {
                 Use RAG retrieval (evidence + citations)
               </Label>
             </div>
-            <Button onClick={submit} disabled={loading} className="mt-4 w-full">
+            <Button onClick={submit} disabled={loading || !prompt.trim()} className="mt-4 w-full">
               <Send className="h-4 w-4" />
               {loading ? "Governing..." : "Run governed completion"}
             </Button>
@@ -300,6 +302,7 @@ export default function Dashboard() {
             {resp && (
               <div className="mt-5 space-y-3 pt-1">
                 <Separator />
+                <h3 className="text-sm font-medium text-slate-300">Original gate result</h3>
                 <div className="flex items-center justify-between">
                   <StatusBadge status={resp.status} />
                   <span className="text-xs text-slate-500">
@@ -307,6 +310,7 @@ export default function Dashboard() {
                     {resp.cached && "· cached"}
                   </span>
                 </div>
+                <p className="text-xs text-slate-400">Decision <code>{resp.decision_id.slice(0, 12)}</code></p>
                 <p className="rounded-lg bg-ink/60 p-3 text-sm text-slate-300">
                   {resp.output}
                 </p>
@@ -355,7 +359,7 @@ export default function Dashboard() {
                         className="rounded bg-white/5 px-2 py-1 text-xs text-slate-400"
                       >
                         <span className="text-accent">[{c.doc_id}]</span>{" "}
-                        {c.snippet.slice(0, 90)}…
+                        {c.snippet}
                       </div>
                     ))}
                   </div>
@@ -402,12 +406,12 @@ export default function Dashboard() {
                                 risk: {e.risk_level}
                               </span>
                             </div>
-                            <span className="font-mono text-[10px] text-slate-600">
+                            <span className="font-mono text-[10px] text-slate-400">
                               {e.decision_id.slice(0, 12)}
                             </span>
                           </div>
                           <p className="mt-2 text-xs text-slate-400">
-                            failed: faithfulness {e.faithfulness}, coverage{" "}
+                            Faithfulness {e.faithfulness} · citation coverage{" "}
                             {e.citation_coverage}
                           </p>
                           <div className="mt-3">
@@ -421,6 +425,9 @@ export default function Dashboard() {
               </TabsContent>
 
               <TabsContent value="ledger">
+                {ledger.length === 0 && (
+                  <p className="py-8 text-center text-sm text-slate-400">Run a completion to see its decision record here.</p>
+                )}
                 <ScrollArea className="max-h-[480px]">
                   <Accordion type="single" collapsible className="w-full">
                     {ledger.map((e) => (
@@ -432,7 +439,7 @@ export default function Dashboard() {
                             <span className="text-slate-500">
                               risk: {e.risk_level}
                             </span>
-                            <span className="ml-auto mr-2 font-mono text-[10px] text-slate-600">
+                            <span className="ml-auto mr-2 font-mono text-[10px] text-slate-400">
                               {e.decision_hash.slice(0, 16)}…
                             </span>
                           </div>
@@ -459,6 +466,9 @@ export default function Dashboard() {
                               label="latency"
                               value={`${e.latency_ms.toFixed(0)} ms`}
                             />
+                            <Detail label="Decision ID" value={e.decision_id.slice(0, 12)} />
+                            <Detail label="Domain" value={e.domain || "default"} />
+                            <Detail label="Cache hit" value={e.cached ? "Yes" : "No"} />
                             <Detail label="gate status" value={e.gate_status} />
                           </div>
                           <div className="mt-3 space-y-1">
@@ -492,7 +502,6 @@ export default function Dashboard() {
         </div>
 
         <footer className="mt-10 flex flex-col items-center gap-1 border-t border-white/10 pt-6 text-center text-xs text-slate-500">
-          <p>Route models. Verify evidence. Govern decisions.</p>
           <p>
             Built &amp; designed by{" "}
             <a
@@ -515,14 +524,22 @@ function ReviewDialog({
   onDecide,
 }: {
   entry: LedgerEntry;
-  onDecide: (id: string, decision: string, note?: string) => void;
+  onDecide: (id: string, decision: string, reviewer: string, note?: string) => Promise<boolean>;
 }) {
   const [note, setNote] = useState("");
   const [open, setOpen] = useState(false);
-  const act = (decision: string) => {
-    onDecide(entry.decision_id, decision, note || undefined);
-    setOpen(false);
-    setNote("");
+  const [reviewer, setReviewer] = useState("");
+  const [saving, setSaving] = useState(false);
+  const act = async (decision: string) => {
+    setSaving(true);
+    try {
+      if (await onDecide(entry.decision_id, decision, reviewer.trim(), note.trim() || undefined)) {
+        setOpen(false);
+        setNote("");
+      }
+    } finally {
+      setSaving(false);
+    }
   };
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -539,11 +556,18 @@ function ReviewDialog({
             <span className="font-mono text-slate-300">
               {entry.decision_id.slice(0, 12)}
             </span>{" "}
-            · risk {entry.risk_level}. Your decision is recorded immutably in
-            the audit ledger.
+            · {entry.domain || "default"} · {entry.risk_level} risk. The ledger keeps the original gate outcome alongside your review.
           </DialogDescription>
         </DialogHeader>
+        <Label htmlFor="reviewer-name">Reviewer name</Label>
+        <input
+          id="reviewer-name"
+          value={reviewer}
+          onChange={(e) => setReviewer(e.target.value)}
+          className="w-full rounded-lg border border-white/10 bg-ink/60 px-3 py-2 text-sm"
+        />
         <textarea
+          aria-label="Reviewer note"
           value={note}
           onChange={(e) => setNote(e.target.value)}
           rows={3}
@@ -551,10 +575,10 @@ function ReviewDialog({
           className="w-full resize-none rounded-lg border border-white/10 bg-ink/60 p-3 text-sm outline-none focus:border-accent"
         />
         <div className="mt-4 flex justify-end gap-2">
-          <Button variant="reject" size="sm" onClick={() => act("reject")}>
+          <Button variant="reject" size="sm" disabled={saving || !reviewer.trim()} onClick={() => act("reject")}>
             <XCircle className="h-3.5 w-3.5" /> Reject
           </Button>
-          <Button variant="approve" size="sm" onClick={() => act("approve")}>
+          <Button variant="approve" size="sm" disabled={saving || !reviewer.trim()} onClick={() => act("approve")}>
             <CheckCircle2 className="h-3.5 w-3.5" /> Approve
           </Button>
         </div>
@@ -615,7 +639,7 @@ function Detail({ label, value }: { label: string; value: string }) {
 function HashRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center gap-2 font-mono text-[10px] text-slate-500">
-      <span className="w-16 shrink-0 text-slate-600">{label}</span>
+      <span className="w-16 shrink-0 text-slate-400">{label}</span>
       <span className="truncate">{value}</span>
     </div>
   );

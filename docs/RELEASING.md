@@ -1,47 +1,29 @@
 # Releasing VerityGate
 
-> Built & designed by **Deciwa**.
+A release identifies one source commit. The Git tag, GitHub Release, API version, dashboard package version and release notes should identify the same version. Container images published by the main workflow use the full commit SHA and a moving `latest` tag.
 
-This project uses [Semantic Versioning](https://semver.org). Release notes live
-in `docs/RELEASE_NOTES_v<version>.md` and the running history in
-[`CHANGELOG.md`](../CHANGELOG.md).
+## Prepare the release commit
 
-## Checklist
+1. Choose an unused version using [Semantic Versioning](https://semver.org). Update `backend/app/__init__.py` and `frontend/package.json` together.
+2. Move the relevant **Unreleased** items into a dated section in the [changelog](../CHANGELOG.md). Add `docs/RELEASE_NOTES_v<version>.md`, update the changelog comparison links and link the notes in the [documentation index](README.md).
+3. From the repository root, set `release_tag` to the proposed tag and run `python3 scripts/check_release.py --tag "$release_tag"`. Review `git diff --cached --name-status` before committing.
+4. Merge the reviewed changes. On GitHub, check the **push to main** run for that exact SHA. Confirm backend tests, frontend lint/build and image publication succeeded. Use that full SHA when tagging the release.
 
-1. Ensure `main` is green (CI passes: backend pytest + frontend lint/build).
-2. Bump the version:
-   - `backend/app/__init__.py` → `__version__`
-   - `frontend/package.json` → `version`
-3. Move `CHANGELOG.md` items from **Unreleased** into a dated version section.
-4. Write `docs/RELEASE_NOTES_v<version>.md`.
-5. Commit: `chore(release): v<version>`.
+## Tag and publish
 
-## Tag and push
+Set `release_sha` to the full main commit SHA verified above. With the new `release_tag` and `release_sha` set in the shell, create the annotated tag and push it:
 
 ```bash
-# Tag the release (annotated)
-git tag -a v0.1.0 -m "VerityGate v0.1.0"
-git push origin v0.1.0
+git tag -a "${release_tag:?set the new tag}" "${release_sha:?set the tested commit}" -m "VerityGate $release_tag"
+git push origin "refs/tags/$release_tag"
 ```
 
-## Create the GitHub release
-
-Using the GitHub CLI, with the prepared notes as the body:
+The tag workflow checks its name against both component versions and runs the test jobs. After that run succeeds, publish the GitHub Release using the notes from the tagged source:
 
 ```bash
-gh release create v0.1.0 \
-  --title "VerityGate v0.1.0" \
-  --notes-file docs/RELEASE_NOTES_v0.1.0.md
+git show "$release_tag:docs/RELEASE_NOTES_${release_tag}.md" |
+  gh release create "$release_tag" --verify-tag \
+    --title "VerityGate $release_tag" --notes-file -
 ```
 
-Or via the web UI: **Releases → Draft a new release → choose tag `v0.1.0` →**
-paste the contents of `docs/RELEASE_NOTES_v0.1.0.md`.
-
-## After release
-
-- Add a new **Unreleased** section to `CHANGELOG.md`.
-- Verify the release badge and links in the README resolve.
-
----
-
-Built & designed by **Deciwa**.
+Check the published release URL, source archives and associated commit. Link container images by the SHA for that commit. See the [v1.2.0 provenance notes](RELEASE_NOTES_v1.2.0.md) for a case where the successful image build used a later commit.

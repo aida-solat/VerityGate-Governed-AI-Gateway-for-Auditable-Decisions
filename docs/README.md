@@ -1,40 +1,14 @@
-# VerityGate Documentation
+# VerityGate documentation
 
-> Built & designed by **Deciwa**.
+| Goal | Start here |
+| --- | --- |
+| Run the dashboard and API | [Project overview and quickstart](../README.md) |
+| Present the project in three minutes | [Demo script, prompts and expected outcomes](DEMO.md) |
+| Understand routing, evaluation and review | [Architecture and gate matrix](ARCHITECTURE.md) |
+| Run the Compose stack or examine cloud options | [Deployment and configuration](DEPLOYMENT.md) |
+| Understand trust boundaries and deployment requirements | [Threat model](THREAT_MODEL.md) |
+| Test or contribute a change | [Contributing guide](../CONTRIBUTING.md) |
+| Review release history | [Changelog](../CHANGELOG.md), [v1.2.1](RELEASE_NOTES_v1.2.1.md), [v1.2.0](RELEASE_NOTES_v1.2.0.md) and the [0.1.0 source baseline](RELEASE_NOTES_v0.1.0.md) |
+| Prepare a release | [Maintainer guide](RELEASING.md) |
 
-Documentation index for VerityGate — the Governed AI Gateway for Auditable
-Decisions.
-
-## Start here
-
-- [Project README](../README.md) — overview, pipeline, quickstart, and the
-  governance principle.
-- [Architecture](ARCHITECTURE.md) — system design, per-component deep dive,
-  request lifecycle, and design principles (incl. production deployment diagram).
-- [Deployment guide](DEPLOYMENT.md) — AWS ECS/Fargate, Azure Container Apps,
-  docker-compose, CI/CD, observability setup.
-- [Threat model](THREAT_MODEL.md) — STRIDE-based analysis of governance threats
-  and mitigations.
-
-## Releases
-
-- [v0.1.0 release notes](RELEASE_NOTES_v0.1.0.md)
-- [Changelog](../CHANGELOG.md)
-- [Releasing guide](RELEASING.md)
-
-## Contributing & policies
-
-- [Contributing guide](../CONTRIBUTING.md)
-- [Code of Conduct](../CODE_OF_CONDUCT.md)
-- [Security policy](../SECURITY.md)
-- [License (Apache 2.0)](../LICENSE)
-
-## Core principle
-
-> The model may explain, but it cannot approve a high-risk decision on its own.
-> Gate outcomes are decided by deterministic rules over evaluation scores and
-> risk level — never by the LLM.
-
----
-
-Built & designed by **Deciwa**.
+The running API publishes its schema and interactive examples at [Swagger UI](http://127.0.0.1:8009/docs). Repository policies include the [code of conduct](../CODE_OF_CONDUCT.md), [security policy](../SECURITY.md) and [license](../LICENSE).

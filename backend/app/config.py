@@ -29,7 +29,6 @@ class Settings(BaseSettings):
     # scores faithfulness/policy instead of the offline heuristic. Falls back
     # to the heuristic automatically if the judge is unavailable or errors.
     use_llm_judge: bool = False
-    judge_model: str = "gpt-4o-mini"
 
     # Semantic cache — Redis-backed in production, in-memory fallback in dev
     cache_similarity_threshold: float = 0.92

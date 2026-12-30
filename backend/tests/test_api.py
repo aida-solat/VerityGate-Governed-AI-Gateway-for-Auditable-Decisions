@@ -89,15 +89,30 @@ def test_ledger_chain_is_valid_after_review(client):
     assert v["valid"] is True
 
 
-def test_tamper_detection(client):
-    # Directly mutate stored output without updating its hash.
-    db = SessionLocal()
-    rec = db.query(DecisionRecord).first()
-    assert rec is not None
-    rec.output = "TAMPERED"
-    db.commit()
-    db.close()
+def test_cached_request_has_its_own_ledger_entry(client):
+    payload = {"prompt": "Which applicants must be escalated to a senior underwriter?",
+               "risk_level": "low", "domain": "underwriting"}
+    first = client.post("/ai/complete", json=payload).json()
+    replay = client.post("/ai/complete", json=payload).json()
+    assert first["status"] == "allowed" and first["cached"] is False
+    assert replay["cached"] and replay["decision_id"] != first["decision_id"]
+    row = client.get("/ledger/" + replay["decision_id"]).json()
+    assert row["cached"] and row["cost_usd"] == replay["cost_usd"] == 0
+    assert row["latency_ms"] == replay["latency_ms"]
+    assert client.get("/ledger/verify").json()["valid"]
 
-    v = client.get("/ledger/verify").json()
-    assert v["valid"] is False
-    assert v["reason"] == "output tampered"
+
+def test_tamper_detection(client):
+    decision = client.post("/ai/complete", json={"prompt": "Test audit record"}).json()
+    with SessionLocal() as db:
+        rec = db.get(DecisionRecord, decision["decision_id"])
+        for field, reason in [("output", "output tampered"), ("prev_hash", "chain broken")]:
+            original = getattr(rec, field)
+            try:
+                setattr(rec, field, "changed")
+                db.commit()
+                result = client.get("/ledger/verify").json()
+                assert result["valid"] is False and result["reason"] == reason
+            finally:
+                setattr(rec, field, original)
+                db.commit()

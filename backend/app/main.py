@@ -18,7 +18,6 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     init_db()
-    setup_telemetry(app=application, engine=engine)
     yield
 
 
@@ -62,3 +61,7 @@ def health() -> dict:
 @app.get("/metrics", tags=["meta"])
 def metrics() -> Response:
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+# Middleware instrumentation must be installed before the ASGI app starts.
+setup_telemetry(app=app, engine=engine)

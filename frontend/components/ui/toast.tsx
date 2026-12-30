@@ -67,6 +67,7 @@ const ToastClose = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <ToastPrimitive.Close
     ref={ref}
+    aria-label="Dismiss notification"
     className={cn("text-slate-500 hover:text-slate-200", className)}
     {...props}
   >

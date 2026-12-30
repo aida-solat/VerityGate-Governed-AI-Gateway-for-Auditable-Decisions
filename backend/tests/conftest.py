@@ -7,10 +7,10 @@ env var must be set at collection time (which conftest guarantees).
 import os
 import tempfile
 
-_tmp_db = os.path.join(tempfile.gettempdir(), "veritygate_test.db")
-if os.path.exists(_tmp_db):
-    os.remove(_tmp_db)
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp_db}"
+_test_dir = tempfile.TemporaryDirectory(prefix="veritygate-tests-")
+os.environ["DATABASE_URL"] = f"sqlite:///{_test_dir.name}/ledger.db"
+os.environ.update(OPENAI_API_KEY="", ANTHROPIC_API_KEY="", REDIS_URL="",
+                  OTEL_ENABLED="false", USE_LLM_JUDGE="false")
 
 import pytest
 from fastapi.testclient import TestClient

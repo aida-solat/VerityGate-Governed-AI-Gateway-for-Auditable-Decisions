@@ -1,22 +1,63 @@
-# Python
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.aws/
+.azure/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local Python environments and test output
 __pycache__/
-*.pyc
+*.py[cod]
 .venv/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# SQLite ledgers and transaction sidecars
 *.db
-.env
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3-journal
+*.sqlite3-shm
+*.sqlite3-wal
 
 # Node / Next
 node_modules/
+.pnpm-store/
 .next/
 out/
+*.tsbuildinfo
 npm-debug.log*
+pnpm-debug.log*
 
 # Terraform
 .terraform/
 *.tfstate
-*.tfstate.backup
+*.tfstate.*
 *.tfvars
+*.tfvars.json
+*.tfplan
+*.tfplan.json
+tfplan
+tfplan.json
+.terraformrc
+terraform.rc
+credentials.tfrc.json
+crash.log
+crash.*.log
 
 # OS
 .DS_Store
