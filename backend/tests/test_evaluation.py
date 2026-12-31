@@ -1,3 +1,6 @@
+import pytest
+from pydantic import ValidationError
+
 from app.evaluation import pipeline as ev
 from app.schemas import Citation, DomainPolicy
 
@@ -44,3 +47,17 @@ def test_evaluate_judge_overrides_are_applied():
     assert result.faithfulness == 0.95
     assert result.judge == "llm:test"
     assert result.rationale == "looks grounded"
+
+
+@pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf"), 1.01, -0.01])
+@pytest.mark.parametrize("field", ["faithfulness_override", "policy_override"])
+def test_invalid_scores_never_become_an_evaluation(field, score):
+    with pytest.raises(ValidationError):
+        ev.evaluate("answer", "evidence", [], DomainPolicy(), **{field: score})
+
+
+@pytest.mark.parametrize("text", ["There is no\nrisk.", "no  risk", "NO RISK", "no\u00a0risk",
+                                  "no ri\u200bsk"])
+def test_banned_phrase_survives_line_wrapping(text):
+    # v1.2.1 missed a phrase split by a newline or a double space.
+    assert ev.policy_score(text)[1] == ["no risk"]

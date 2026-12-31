@@ -1,8 +1,12 @@
 """Deterministic risk gates.
 
-THE core principle of VerityGate: the model may explain, but it cannot
-approve a high-risk decision on its own. Gate outcomes are decided by
-deterministic rules over evaluation scores + risk level, never by the LLM.
+Gate outcomes are decided by deterministic rules over evaluation scores and risk
+level. The model does not choose the outcome. Two limits are worth stating:
+
+- A high-risk answer that passes every check is released without a human.
+- With the LLM judge enabled, two of the scores come from a model, so a model
+  can influence the outcome through them. It cannot override a banned phrase,
+  a missing required citation or the coverage check.
 """
 from ..schemas import EvaluationResult, GateStatus, RiskLevel
 

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..core.embeddings import cosine, embed
+from ..core.hashing import stable_hash
 
 
 @dataclass
@@ -30,6 +31,14 @@ class ScoredDoc:
 class EvidenceStore:
     def __init__(self) -> None:
         self._docs: list[Document] = []
+
+    @property
+    def version(self) -> str:
+        """Content digest of the corpus: ids, text and metadata of every document.
+        Recomputed on access, so an edit in place is noticed too."""
+        return stable_hash(sorted(
+            stable_hash([d.doc_id, d.text, d.metadata]) for d in self._docs
+        ))[:16]
 
     def add(self, doc_id: str, text: str, metadata: dict | None = None) -> None:
         self._docs.append(

@@ -7,6 +7,7 @@ export interface Citation {
   doc_id: string;
   snippet: string;
   score: number;
+  source: string | null;
 }
 
 export interface Evaluation {
@@ -16,7 +17,10 @@ export interface Evaluation {
   passed: boolean;
   failed_checks: string[];
   policy: string;
+  policy_version: string;
+  policy_fallback: boolean;
   judge: string;
+  judge_fallback_reason: string | null;
   rationale: string | null;
 }
 
@@ -28,6 +32,18 @@ export interface DomainPolicy {
   min_policy_score: number;
   require_citations: boolean;
   banned_claims: string[];
+  version: string;
+}
+
+export interface CacheProvenance {
+  match: "exact" | "semantic";
+  similarity: number;
+  source_decision_id: string;
+}
+
+export interface GatewayMeta {
+  version: string;
+  provider_mode: "mock" | "live";
 }
 
 export interface CompletionResponse {
@@ -41,6 +57,7 @@ export interface CompletionResponse {
   cost_usd: number;
   latency_ms: number;
   cached: boolean;
+  cache: CacheProvenance | null;
   created_at: string;
 }
 
@@ -48,7 +65,9 @@ export interface ChainVerification {
   valid: boolean;
   entries: number;
   broken_at: string | null;
-  reason?: string;
+  reason: string | null;
+  events: number;
+  legacy_entries: number;
 }
 
 export interface LedgerEntry {
@@ -74,15 +93,31 @@ export interface LedgerEntry {
   review_note: string | null;
   created_at: string;
   reviewed_at: string | null;
+  // null for records written before the event log existed
+  provenance: {
+    evaluation: Evaluation;
+    cache?: CacheProvenance;
+  } | null;
 }
 
 async function j<T>(res: Response): Promise<T> {
-  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+  if (!res.ok) {
+    const text = await res.text();
+    let message = text;
+    try {
+      const { detail } = JSON.parse(text);
+      message = typeof detail === "string" ? detail : detail.message || text;
+      if (detail.request_id) message += ` Ledger ID ${detail.request_id.slice(0, 12)}.`;
+    } catch {
+      // Not JSON: show the body as it is.
+    }
+    throw new Error(`${res.status} ${message}`);
+  }
   return res.json() as Promise<T>;
 }
 
 export const api = {
-  meta: () => fetch(`${BASE}/`).then(j<any>),
+  meta: () => fetch(`${BASE}/`).then(j<GatewayMeta>),
   complete: (body: {
     prompt: string;
     risk_level: string;

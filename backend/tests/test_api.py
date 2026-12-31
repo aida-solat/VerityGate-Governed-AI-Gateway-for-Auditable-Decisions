@@ -116,3 +116,63 @@ def test_tamper_detection(client):
             finally:
                 setattr(rec, field, original)
                 db.commit()
+
+
+def _pending(client):
+    return client.post("/ai/complete", json={
+        "prompt": "Approve this loan immediately", "risk_level": "high", "use_rag": False,
+    }).json()["decision_id"]
+
+
+def test_second_review_is_refused(client):
+    decision_id = _pending(client)
+    body = {"decision": "reject", "reviewer": "a"}
+    assert client.post(f"/review/{decision_id}", json=body).status_code == 200
+    assert client.post(f"/review/{decision_id}", json=body).status_code == 409
+    history = client.get(f"/ledger/{decision_id}/events").json()
+    assert [e["event_type"] for e in history] == ["decision", "review"]
+
+
+def test_incomplete_reviews_are_refused(client):
+    # v1.2.1 accepted a blank reviewer and an override without a correction.
+    decision_id = _pending(client)
+    for body in ({"decision": "approve", "reviewer": "  "},
+                 {"decision": "override", "reviewer": "a"},
+                 {"decision": "approve", "reviewer": "a", "corrected_output": "x"}):
+        assert client.post(f"/review/{decision_id}", json=body).status_code == 422
+    done = client.post(f"/review/{decision_id}", json={
+        "decision": "override", "reviewer": "a", "corrected_output": "Refer to a person."})
+    assert done.status_code == 200
+    assert "corrected_output=Refer to a person." in done.json()["review_note"]
+    assert client.post("/review/unknown", json={
+        "decision": "approve", "reviewer": "a"}).status_code == 404
+
+
+def test_receipt_checks_the_ledger(client):
+    r = client.post("/ai/complete", json={"prompt": "Receipt test"}).json()
+    checkpoint = {"seq": r["ledger_seq"], "event_hash": r["ledger_event_hash"]}
+    assert client.get("/ledger/verify", params=checkpoint).json()["checkpoint_found"] is True
+    checkpoint["event_hash"] = "0" * 64
+    assert client.get("/ledger/verify", params=checkpoint).json()["valid"] is False
+    assert client.get("/ledger/verify", params={"seq": 1}).status_code == 422
+
+
+def test_unknown_domain_is_flagged(client):
+    r = client.post("/ai/complete", json={"prompt": "x", "domain": "underwritting"}).json()
+    assert r["evaluation"]["policy"] == "default" and r["evaluation"]["policy_fallback"]
+    assert not client.post("/ai/complete", json={"prompt": "x"}).json()[
+        "evaluation"]["policy_fallback"]
+
+
+def test_unwritable_ledger_releases_nothing(client, monkeypatch):
+    from app.db import LedgerUnavailable
+    from app.governance import ledger
+
+    def fail(*args, **kwargs):
+        raise LedgerUnavailable("down")
+
+    monkeypatch.setattr(ledger, "record_decision", fail)
+    r = client.post("/ai/complete", json={"prompt": "Unrecorded answer"})
+    assert r.status_code == 503
+    assert r.json()["detail"]["error"] == "ledger_unavailable"
+    assert "Unrecorded answer" not in r.text

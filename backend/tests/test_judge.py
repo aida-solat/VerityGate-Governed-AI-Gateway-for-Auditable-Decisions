@@ -1,56 +1,93 @@
-"""LLM-as-judge parsing + safe fallback behavior."""
+"""LLM judge: strict verdicts and an explicit, observable fallback."""
 import asyncio
 
+import pytest
+from prometheus_client import REGISTRY
+
+from app.config import get_settings
 from app.evaluation import judge
-from app.providers.base import BaseProvider, ProviderProfile, ProviderResult
-from app.schemas import DomainPolicy
+from app.governance import ledger
+from app.governance.policy import PolicyRegistry
+from app.schemas import CompletionRequest, DomainPolicy
+from tests.conftest import GROUNDED, ScriptedProvider
+
+INVALID = {
+    '{"faithfulness": NaN, "policy_score": NaN}': "non_finite_score",
+    '{"faithfulness": Infinity, "policy_score": 1}': "non_finite_score",
+    '{"faithfulness": 1, "policy_score": -Infinity}': "non_finite_score",
+    '{"faithfulness": 1e999, "policy_score": 1}': "non_finite_score",
+    '{"faithfulness": 1.7, "policy_score": 1}': "score_out_of_range",
+    '{"faithfulness": -0.1, "policy_score": 1}': "score_out_of_range",
+    '{"faithfulness": 1%s, "policy_score": 1}' % ("0" * 400): "score_out_of_range",
+    '{"faithfulness": true, "policy_score": true}': "non_numeric_score",
+    '{"faithfulness": "0.99", "policy_score": 1}': "non_numeric_score",
+    '{"faithfulness": null, "policy_score": 1}': "non_numeric_score",
+    '{"faithfulness": 0.8}': "missing_score",
+    "I cannot produce JSON, sorry.": "unparseable",
+    "{not json}": "unparseable",
+    "": "unparseable",
+}
 
 
-class _FakeProvider(BaseProvider):
-    def __init__(self, text: str) -> None:
-        self.profile = ProviderProfile(name="fake", cost_per_1k_tokens=0.0,
-                                       avg_latency_ms=1.0, quality=0.9)
-        self._text = text
-
-    async def complete(self, prompt: str, context: str = "") -> ProviderResult:
-        return ProviderResult(text=self._text, provider="fake", cost_usd=0.0,
-                              latency_ms=1.0, tokens=1)
+def test_valid_verdict_is_parsed():
+    out = judge.parse_judge_response('here: {"faithfulness": 0.8, "policy_score": 1}')
+    assert out == {"faithfulness": 0.8, "policy_score": 1.0, "rationale": None}
 
 
-def test_parse_valid_json():
-    out = judge.parse_judge_response('here: {"faithfulness": 0.8, "policy_score": 0.9}')
-    assert out["faithfulness"] == 0.8
+@pytest.mark.parametrize("text,reason", INVALID.items())
+def test_invalid_verdicts_are_rejected_not_clamped(text, reason):
+    # v1.2.1 clamped NaN and Infinity to 1.0: a broken judge gave a perfect score.
+    with pytest.raises(judge.JudgeError) as exc:
+        judge.parse_judge_response(text)
+    assert exc.value.reason == reason
 
 
-def test_parse_rejects_garbage():
-    assert judge.parse_judge_response("no json here") is None
-    assert judge.parse_judge_response('{"faithfulness": 0.8}') is None  # missing policy_score
+def test_valid_scores_are_applied():
+    provider = ScriptedProvider(
+        "fake", '{"faithfulness": 0.95, "policy_score": 0.9, "rationale": "grounded"}')
+    result = asyncio.run(judge.llm_evaluate(
+        provider, "answer", "evidence", [], DomainPolicy(min_citation_coverage=0.0),
+        get_settings()))
+    assert (result.faithfulness, result.policy_score) == (0.95, 0.9)
+    assert result.judge == "llm:fake" and result.rationale == "grounded"
+    assert result.judge_fallback_reason is None
 
 
-def test_llm_evaluate_uses_judge_scores_on_valid_json():
-    provider = _FakeProvider('{"faithfulness": 0.95, "policy_score": 0.9, "rationale": "grounded"}')
-    result = asyncio.run(
-        judge.llm_evaluate(provider, "answer", "evidence", [], DomainPolicy(min_citation_coverage=0.0))
-    )
-    assert result is not None
-    assert result.faithfulness == 0.95
-    assert result.judge == "llm:fake"
-    assert result.rationale == "grounded"
+@pytest.mark.parametrize("verdict,reason", [
+    ('{"faithfulness": NaN, "policy_score": NaN}', "non_finite_score"),
+    (ConnectionError("down"), "provider_unavailable"),
+])
+def test_fallback_is_visible_in_response_ledger_and_metrics(make_gateway, db, verdict, reason):
+    generator = ScriptedProvider("openai", "An unsupported claim about nothing relevant.")
+    judging = ScriptedProvider("anthropic", verdict, quality=0.1)
+    gateway = make_gateway(generator, judging, use_llm_judge=True, judge_provider="anthropic")
+    before = REGISTRY.get_sample_value(
+        "veritygate_judge_fallbacks_total", {"reason": reason}) or 0
+    r = asyncio.run(gateway.complete(
+        CompletionRequest(prompt=GROUNDED, domain="underwriting", risk_level="high"), db))
+    assert r.evaluation.judge == "heuristic"
+    assert r.evaluation.judge_fallback_reason == reason
+    assert r.status.value == "needs_review"  # the broken verdict did not pass it
+    stored = ledger.get_entry(db, r.decision_id).provenance["evaluation"]
+    assert stored["judge_fallback_reason"] == reason
+    assert REGISTRY.get_sample_value(
+        "veritygate_judge_fallbacks_total", {"reason": reason}) == before + 1
 
 
-def test_llm_evaluate_falls_back_on_unparseable_output():
-    provider = _FakeProvider("I cannot produce JSON, sorry.")
-    result = asyncio.run(
-        judge.llm_evaluate(provider, "answer", "evidence", [], DomainPolicy())
-    )
-    assert result is None  # caller then falls back to the heuristic evaluator
+def test_judge_must_be_approved_for_the_domain(make_gateway, db):
+    judging = ScriptedProvider("anthropic", '{"faithfulness": 1, "policy_score": 1}')
+    policy = DomainPolicy(domain="default", approved_providers=["openai"])
+    gateway = make_gateway(ScriptedProvider("openai", "text"), judging, use_llm_judge=True,
+                           judge_provider="anthropic",
+                           policies=PolicyRegistry({"default": policy}))
+    r = asyncio.run(gateway.complete(CompletionRequest(prompt="x"), db))
+    assert r.evaluation.judge_fallback_reason == "judge_not_approved"
+    assert judging.calls == []
 
 
-def test_llm_evaluate_clamps_out_of_range_scores():
-    provider = _FakeProvider('{"faithfulness": 1.7, "policy_score": -0.4}')
-    result = asyncio.run(
-        judge.llm_evaluate(provider, "answer", "evidence", [], DomainPolicy(min_citation_coverage=0.0))
-    )
-    assert result is not None
-    assert result.faithfulness == 1.0
-    assert result.policy_score == 0.0
+def test_perfect_judge_cannot_release_a_banned_phrase(make_gateway, db):
+    judging = ScriptedProvider("anthropic", '{"faithfulness": 1, "policy_score": 1}', quality=0)
+    gateway = make_gateway(ScriptedProvider("openai", "Approval is guaranteed."), judging,
+                           use_llm_judge=True, judge_provider="anthropic")
+    r = asyncio.run(gateway.complete(CompletionRequest(prompt=GROUNDED, risk_level="low"), db))
+    assert r.evaluation.judge == "llm:anthropic" and r.status.value == "rejected"

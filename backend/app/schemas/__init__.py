@@ -5,17 +5,18 @@ Split into artifact-centric modules so the decision artifact is visible:
   evaluation_result  EvaluationResult (scores + judge/policy provenance)
   policy_result      DomainPolicy (policy-as-code thresholds)
   decision_artifact  CompletionRequest / Citation / CompletionResponse
-  ledger_record      ReviewRequest / LedgerEntry (tamper-evident chain)
+  ledger_record      ReviewRequest / LedgerEntry / LedgerEventView
 
 Everything is re-exported here so `from app.schemas import X` keeps working.
 """
-from .decision_artifact import Citation, CompletionRequest, CompletionResponse
+from .decision_artifact import CacheProvenance, Citation, CompletionRequest, CompletionResponse
 from .enums import GateStatus, ReviewDecision, RiskLevel
 from .evaluation_result import EvaluationResult
-from .ledger_record import LedgerEntry, ReviewRequest
+from .ledger_record import LedgerEntry, LedgerEventView, ReviewRequest
 from .policy_result import DomainPolicy
 
 __all__ = [
+    "CacheProvenance",
     "Citation",
     "CompletionRequest",
     "CompletionResponse",
@@ -23,6 +24,7 @@ __all__ = [
     "EvaluationResult",
     "GateStatus",
     "LedgerEntry",
+    "LedgerEventView",
     "ReviewDecision",
     "ReviewRequest",
     "RiskLevel",

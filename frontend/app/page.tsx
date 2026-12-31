@@ -14,7 +14,7 @@ import {
   Gavel,
   ListChecks,
 } from "lucide-react";
-import { api, ChainVerification, CompletionResponse, LedgerEntry } from "@/lib/api";
+import { api, ChainVerification, CompletionResponse, GatewayMeta, LedgerEntry } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -95,16 +95,19 @@ export default function Dashboard() {
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [queue, setQueue] = useState<LedgerEntry[]>([]);
   const [verify, setVerify] = useState<ChainVerification | null>(null);
+  const [meta, setMeta] = useState<GatewayMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { toast } = useToast();
 
   const refresh = useCallback(async () => {
     try {
-      const [l, q, v] = await Promise.all([
+      const [m, l, q, v] = await Promise.all([
+        api.meta(),
         api.ledger(),
         api.reviewQueue(),
         api.verify(),
       ]);
+      setMeta(m);
       setLedger(l);
       setQueue(q);
       setVerify(v);
@@ -188,6 +191,11 @@ export default function Dashboard() {
             </p>
           </div>
           <div className="flex items-center gap-3">
+            {meta && (
+              <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-sm text-slate-400">
+                {meta.provider_mode === "mock" ? "mock provider" : "live providers"}
+              </span>
+            )}
             {verify && (
               <span
                 className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm ${
@@ -198,7 +206,7 @@ export default function Dashboard() {
               >
                 <GitBranch className="h-4 w-4" />
                 ledger{" "}
-                {verify.valid ? "verified" : `tampered: ${verify.reason}`}
+                {verify.valid ? "verified" : `check failed: ${verify.reason}`}
               </span>
             )}
             <Tooltip>
@@ -310,7 +318,12 @@ export default function Dashboard() {
                     {resp.cached && "· cached"}
                   </span>
                 </div>
-                <p className="text-xs text-slate-400">Decision <code>{resp.decision_id.slice(0, 12)}</code></p>
+                <p className="text-xs text-slate-400">
+                  Decision <code>{resp.decision_id.slice(0, 12)}</code>
+                  {resp.cache && (
+                    <> · reused from <code>{resp.cache.source_decision_id.slice(0, 12)}</code> ({resp.cache.match} match)</>
+                  )}
+                </p>
                 <p className="rounded-lg bg-ink/60 p-3 text-sm text-slate-300">
                   {resp.output}
                 </p>
@@ -328,10 +341,13 @@ export default function Dashboard() {
                     <span className="text-accent">
                       {resp.evaluation.policy}
                     </span>
+                    {resp.evaluation.policy_fallback && " (no policy for this domain)"}
                   </span>
                   <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-slate-400">
                     judge:{" "}
                     <span className="text-accent">{resp.evaluation.judge}</span>
+                    {resp.evaluation.judge_fallback_reason &&
+                      ` (LLM judge unusable: ${resp.evaluation.judge_fallback_reason})`}
                   </span>
                 </div>
                 {resp.evaluation.rationale && (
@@ -384,8 +400,8 @@ export default function Dashboard() {
 
               <TabsContent value="queue">
                 <p className="mb-3 text-xs text-slate-500">
-                  The deterministic gate withheld these for a human. The model
-                  cannot self-approve a high-risk decision.
+                  These answers failed at least one check, so the gate withheld
+                  them for a person.
                 </p>
                 {queue.length === 0 ? (
                   <p className="py-8 text-center text-sm text-slate-500">
@@ -470,6 +486,15 @@ export default function Dashboard() {
                             <Detail label="Domain" value={e.domain || "default"} />
                             <Detail label="Cache hit" value={e.cached ? "Yes" : "No"} />
                             <Detail label="gate status" value={e.gate_status} />
+                            {e.provenance && (
+                              <>
+                                <Detail label="Policy version" value={e.provenance.evaluation.policy_version} />
+                                <Detail label="Judge" value={e.provenance.evaluation.judge} />
+                                {e.provenance.cache && (
+                                  <Detail label="Reused from" value={e.provenance.cache.source_decision_id.slice(0, 12)} />
+                                )}
+                              </>
+                            )}
                           </div>
                           <div className="mt-3 space-y-1">
                             <HashRow label="input" value={e.input_hash} />

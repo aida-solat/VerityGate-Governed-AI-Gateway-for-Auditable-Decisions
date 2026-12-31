@@ -1,38 +1,93 @@
-"""In-memory semantic cache.
+"""Decision cache: in-memory adapter and shared key rules.
 
-Returns a cached response when a new prompt is semantically near a previous
-one (cosine >= threshold). Interface mirrors what a Redis-backed vector cache
-would expose in production.
+Matching is exact by default. `scope` is a digest of everything that shaped the
+answer except the prompt (request settings, policy, evidence corpus and
+configuration versions; see service.Gateway). A change to any of them changes
+the scope, so older entries can never match again and age out by TTL.
 
-Semantic matching is partitioned by an exact-match governance `scope`
-(domain + risk level + RAG + forced provider). Without this, the same prompt
-under different governance could return a cached decision scored against the
-wrong policy — a governance leak. Entries only ever match within their scope.
+Semantic matching is a per-policy opt-in for low-risk requests. The bundled
+bag-of-words embedding ignores word order: "approve A, reject B" and "approve
+B, reject A" are identical to it. It is unsuitable for anything consequential.
 """
 from __future__ import annotations
+
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Callable
 
 import numpy as np
 
 from .core.embeddings import cosine, embed
+from .core.hashing import stable_hash
 
 
-class SemanticCache:
-    def __init__(self, threshold: float) -> None:
+@dataclass(frozen=True)
+class CacheHit:
+    payload: dict
+    match: str         # "exact" | "semantic"
+    similarity: float
+
+
+def request_key(scope: str, prompt: str) -> str:
+    return stable_hash([scope, prompt])
+
+
+class DecisionCache:
+    def __init__(self, threshold: float, ttl_seconds: int = 3600, max_entries: int = 1000,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self.threshold = threshold
-        self._entries: list[tuple[str, np.ndarray, dict]] = []
+        self.ttl_seconds = ttl_seconds
+        self.max_entries = max_entries
+        self._clock = clock
+        self._lock = threading.Lock()
+        # key -> (expires_at, scope, vector, payload), oldest first
+        self._entries: OrderedDict[str, tuple[float, str, np.ndarray, dict]] = OrderedDict()
 
-    def get(self, prompt: str, scope: str = "") -> dict | None:
-        qv = embed(prompt)
-        best, best_score = None, 0.0
-        for entry_scope, vec, payload in self._entries:
-            if entry_scope != scope:
-                continue
-            score = cosine(qv, vec)
-            if score > best_score:
-                best, best_score = payload, score
-        if best is not None and best_score >= self.threshold:
-            return best
-        return None
+    def get(self, prompt: str, scope: str = "", *, semantic: bool = False) -> CacheHit | None:
+        with self._lock:
+            now = self._clock()
+            entry = self._entries.get(request_key(scope, prompt))
+            if entry and entry[0] > now:
+                return CacheHit(entry[3], "exact", 1.0)
+            if not semantic:
+                return None
+            candidates = [(vec, payload) for expires, entry_scope, vec, payload
+                          in self._entries.values()
+                          if entry_scope == scope and expires > now]
+        return best_match(prompt, candidates, self.threshold)
 
     def put(self, prompt: str, payload: dict, scope: str = "") -> None:
-        self._entries.append((scope, embed(prompt), payload))
+        with self._lock:
+            now = self._clock()
+            for key in [k for k, entry in self._entries.items() if entry[0] <= now]:
+                del self._entries[key]
+            key = request_key(scope, prompt)
+            self._entries.pop(key, None)
+            self._entries[key] = (now + self.ttl_seconds, scope, embed(prompt), payload)
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> int:
+        """Drop every entry. Returns how many were removed."""
+        with self._lock:
+            count = len(self._entries)
+            self._entries.clear()
+            return count
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+def best_match(prompt: str, candidates: list[tuple[np.ndarray, dict]],
+               threshold: float) -> CacheHit | None:
+    vector = embed(prompt)
+    best, best_score = None, 0.0
+    for candidate, payload in candidates:
+        score = cosine(vector, candidate)
+        if score > best_score:
+            best, best_score = payload, score
+    if best is None or best_score < threshold:
+        return None
+    return CacheHit(best, "semantic", round(min(1.0, best_score), 4))

@@ -14,7 +14,7 @@ _settings = get_settings()
 _store = seed_demo_store()
 _router = ProviderRouter(_settings)
 _retriever = Retriever(_store)
-_cache = create_cache(_settings.cache_similarity_threshold)
+_cache = create_cache(_settings)
 _policies = load_policies(_settings)
 _gateway = Gateway(_settings, _router, _retriever, _cache, _policies)
 
