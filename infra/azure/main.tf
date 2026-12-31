@@ -116,6 +116,12 @@ resource "azurerm_container_app" "backend" {
         name  = "ENVIRONMENT"
         value = "production"
       }
+      # The API refuses to start in live mode until the operator also supplies
+      # OPENAI_API_KEY or ANTHROPIC_API_KEY, preferably as a Container App secret.
+      env {
+        name  = "PROVIDER_MODE"
+        value = "live"
+      }
     }
   }
 

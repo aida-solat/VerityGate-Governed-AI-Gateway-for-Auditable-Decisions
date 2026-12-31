@@ -7,6 +7,8 @@ services:
     environment:
       - DATABASE_URL=postgresql+psycopg://veritygate:veritygate@postgres:5432/veritygate
       - REDIS_URL=redis://redis:6379/0
+      # Offline mock provider. For a live provider set PROVIDER_MODE=live and a key.
+      - PROVIDER_MODE=mock
       - ROUTING_STRATEGY=risk
       - OTEL_ENABLED=true
       - OTEL_EXPORTER_ENDPOINT=http://otel-collector:4317

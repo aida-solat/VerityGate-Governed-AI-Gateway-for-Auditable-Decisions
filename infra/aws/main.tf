@@ -145,6 +145,9 @@ resource "aws_ecs_task_definition" "backend" {
       { name = "OTEL_ENABLED", value = "true" },
       { name = "OTEL_EXPORTER_ENDPOINT", value = var.otel_endpoint },
       { name = "ENVIRONMENT", value = "production" },
+      # The API refuses to start in live mode until the operator also supplies
+      # OPENAI_API_KEY or ANTHROPIC_API_KEY, preferably through `secrets`.
+      { name = "PROVIDER_MODE", value = "live" },
     ]
     logConfiguration = {
       logDriver = "awslogs"
