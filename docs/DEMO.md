@@ -2,9 +2,33 @@
 
 Use the [local dashboard](http://127.0.0.1:3009/) and the fictional underwriting example. Keep the [API docs](http://127.0.0.1:8009/docs) in a second tab for follow-up questions.
 
+## Terminal version
+
+This runs every scenario offline against a new database under `.demo/`, and exits with an error if any outcome differs from the description. It needs no running services.
+
+```bash
+micromamba run -n veritygate python scripts/demo.py
+```
+
+It shows a grounded answer allowed, a high-risk request sent to review and resolved, a banned phrase rejected, a cache hit with its own event, a provider outage, and ledger verification, including an edit to a copy of the ledger being detected.
+
+## Dashboard on a separate database
+
+To leave `backend/veritygate.db` untouched, serve the API from a demo database on port 8019 and point a dashboard at it. Run each block from the repository root in its own terminal.
+
+```bash
+micromamba run -n veritygate python scripts/demo.py serve
+```
+
+```bash
+cd frontend && BACKEND_URL=http://127.0.0.1:8019 pnpm dev --hostname 127.0.0.1
+```
+
+Stop any other dashboard started from this checkout first: they share port 3009 and the `.next` directory. The links below use port 8009. Use 8019 for this setup.
+
 ## Before screen sharing
 
-- Open the [gateway metadata](http://127.0.0.1:8009/) and confirm the provider list contains only `mock` for this walkthrough. Leave provider credentials unset and `USE_LLM_JUDGE=false`.
+- Open the [gateway metadata](http://127.0.0.1:8009/) and confirm `provider_mode` is `mock`. The dashboard header shows **mock provider**. Leave `USE_LLM_JUDGE=false`.
 - Check that the [dashboard health endpoint](http://127.0.0.1:3009/api/health) returns `{"status":"ok"}` and the dashboard says **ledger verified**.
 - Existing records can stay in the database. Match the first 12 characters of the response ID to the review card and expanded ledger record.
 
@@ -51,11 +75,13 @@ Open **Review** on the matching card. Enter your name. Use the note **Missing su
 | Question | Answer |
 | --- | --- |
 | Does every high-risk request need a person? | A high-risk request passes when all checks pass. An ordinary failure sends it to review. A banned phrase triggers rejection at any risk level. |
-| What does “ledger verified” cover? | The verifier recomputes input and output digests and checks links using the stored citation digest and the original gate. Reviewer names, notes and scores are outside that check. |
-| What happens on a repeat? | Run the grounded prompt twice with the same settings. The second allowed answer shows **cached** and has its own ledger ID. |
+| What does “ledger verified” cover? | The verifier recomputes both hash chains and compares every record column, including scores and the review, with the recorded events. It cannot detect someone with database access rebuilding the whole ledger, unless you hold a receipt from before. Records from v1.2.1 or earlier are anchored as they were found. |
+| What happens on a repeat? | Run the grounded prompt twice with the same settings. The second allowed answer shows **cached**, has its own ledger ID and names the decision it was reused from. Any change to the prompt or settings is a miss. |
+| What if the provider is down? | Calls have a timeout, one retry and a deadline. The caller gets an error, nothing is released and the ledger records the failed attempts. In the demo API, send `"provider": "mock-unavailable"`. |
+| What if two people review the same decision? | The first review is recorded. The second gets a 409. |
 | Is the score a measure of real-world accuracy? | The offline scores use text similarity, sentence coverage and policy rules. Measuring decision quality requires labeled examples for the actual use case. |
-| What would a production deployment need? | Authenticated reviewers, protected data retention, coordination of concurrent ledger writes and an external audit checkpoint. The repository contains container builds and backend cloud templates. |
-| What if screen sharing or the UI fails? | Show the saved dashboard image in the README. If the API is healthy, use the two requests below in a terminal and inspect the resulting decision IDs in Swagger. |
+| What would a production deployment need? | Authenticated reviewers, protected data retention, an external audit checkpoint and evaluation on labeled cases. The [roadmap](ROADMAP.md) lists what is not built. The repository contains container builds and backend cloud templates. |
+| What if screen sharing or the UI fails? | Run `scripts/demo.py` in a terminal. It needs neither the dashboard nor a running API. |
 
 ## API fallback
 

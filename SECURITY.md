@@ -28,8 +28,8 @@ release notes unless you prefer to remain anonymous.
 
 ## Scope notes
 
-VerityGate ships with a deterministic, dependency-free mock provider so it runs
-without external keys. Real providers read API keys from the process environment or the git-ignored
+VerityGate runs offline with a deterministic mock provider by default. It has no
+authentication: do not expose it beyond a trusted machine or network. Real providers read API keys from the process environment or the git-ignored
 local `backend/.env` file. The database stores raw prompts and outputs. See
 the [threat model](docs/THREAT_MODEL.md) for the scope of ledger verification,
 reviewer identity and storage protections.

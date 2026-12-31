@@ -33,15 +33,28 @@ For a native run, start in `backend/` so the app can read `backend/.env`. Copy t
 | Setting | Default and behavior |
 | --- | --- |
 | `DATABASE_URL` | Local SQLite file. Compose uses a `postgresql+psycopg` connection. |
+| `PROVIDER_MODE` | `mock`. `live` requires a provider key. Setting a key without choosing a mode, or `ENVIRONMENT=production` with `mock`, stops startup. |
 | `REDIS_URL` | Empty selects in-memory caching. Compose uses `redis://redis:6379/0`. |
 | `ROUTING_STRATEGY` | `risk`. Other options are `cost`, `latency` and `quality`. |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Empty by default. Setting a key registers that provider. Verify account access to the configured model before using it. |
-| `USE_LLM_JUDGE` | False. When enabled, the chosen provider scores the output if it can return a usable verdict. |
-| `CACHE_SIMILARITY_THRESHOLD` | 0.92 within the effective governance scope. |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Empty by default. Used in live mode. Set the model with `OPENAI_MODEL` or `ANTHROPIC_MODEL`, verify account access to it, and update the matching `*_USD_PER_MTOK` prices. |
+| `PROVIDER_TIMEOUT_SECONDS`, `PROVIDER_MAX_RETRIES`, `PROVIDER_DEADLINE_SECONDS` | 30 seconds per attempt, 1 retry per provider, 60 seconds in total. The judge has a separate budget with the same limits. |
+| `PROVIDER_FAILOVER` | False. When true, tries the next provider that the policy approves. |
+| `USE_LLM_JUDGE`, `JUDGE_PROVIDER` | False and empty. When enabled, the judge scores the output. An empty judge provider means the generating provider. |
+| `CACHE_ENABLED`, `CACHE_TTL_SECONDS`, `CACHE_MAX_ENTRIES` | True, 3600 and 1000. The entry limit applies to the in-memory cache. |
+| `CACHE_SIMILARITY_THRESHOLD` | 0.92. Used only by policies that set `semantic_cache: true`. |
+| `LEDGER_LOCK_TIMEOUT_SECONDS` | 15. How long an append waits before the API returns 503. |
 | `OTEL_ENABLED`, `OTEL_EXPORTER_ENDPOINT` | Tracing is off in native development. Compose uses the collector on port 4317. |
 | `BACKEND_URL` | Frontend proxy target. Local development defaults to `http://127.0.0.1:8009`. Production builds capture the rewrite destination at build time. Compose passes `http://backend:8009` as a build argument. Rebuild the frontend image when changing it. |
 
 Thresholds and banned phrases for bundled domains live in [policy YAML](../backend/app/governance/policies). Restart the backend after editing these files. The `MIN_*` environment settings supply a baseline only if the default YAML policy is absent.
+
+## Upgrading an existing ledger
+
+1. Stop every process that uses the database and back it up. For SQLite, `sqlite3 veritygate.db ".backup 'veritygate-backup.db'"`.
+2. Check the old ledger with `GET /ledger/verify` before upgrading. A chain that is already broken stays reported as broken.
+3. Start the new version. It adds the `ledger_events` table and changes no existing row. The first new decision or review also writes an anchor event covering the old records.
+
+Rolling back is possible: v1.2.1 ignores the new table, and its verifier accepts the new records. Records it writes after that have no events, and a later upgrade reports them.
 
 ## Cloud templates
 
@@ -50,7 +63,7 @@ Thresholds and banned phrases for bundled domains live in [policy YAML](../backe
 | [AWS](../infra/aws) | ECS/Fargate backend, HTTP ALB, VPC, RDS PostgreSQL, ElastiCache and CloudWatch | Existing S3 state bucket and backend image in ECR, `ecr_repo_url`, `db_password`, ingress TLS, access controls and a reachable telemetry endpoint |
 | [Azure](../infra/azure) | Backend Container App, PostgreSQL Flexible Server, Redis and Log Analytics | Existing Azure state storage and backend image in ACR, subscription selection, `acr_login_server`, `db_password`, registry pull identity, database connectivity and a reachable telemetry endpoint |
 
-Both templates provision the API. Host the dashboard separately and build it with the API's reachable address. Update sample resource names, set up private secrets and state access, and use one backend worker for the current ledger implementation. The Azure `backend_url` output already includes `https://`. The AWS `alb_dns` output is a hostname.
+Both templates set `ENVIRONMENT=production` and `PROVIDER_MODE=live`, so the API does not start until you also supply a provider key as a secret. They provision the API. Host the dashboard separately and build it with the API's reachable address. Update sample resource names, and set up private secrets and state access. Several API replicas can share one PostgreSQL ledger. Appends run one at a time. The Azure `backend_url` output already includes `https://`. The AWS `alb_dns` output is a hostname.
 
 To check the templates locally without opening remote state or creating resources, run these commands from either Terraform directory:
 
@@ -65,4 +78,4 @@ For an actual environment, configure its state backend and variables, run a sepa
 
 The [GitHub Actions workflow](../.github/workflows/ci.yml) runs backend tests and frontend lint/build. Successful pushes to `main` publish backend and frontend images to GHCR with the commit SHA and `latest` tags. Cloud deployment is a separate operator action.
 
-Prometheus scrapes request counts, gate outcomes, failed checks, cache hits, estimated completion cost and a latency histogram. Review actions have separate outcome labels. Grafana reads Prometheus. The local collector logs traces, and a production trace store requires a configured exporter.
+Prometheus scrapes request counts, gate outcomes, failed checks, provider failures and failovers, judge fallbacks, cache hits, estimated completion cost and a latency histogram. Review actions have separate outcome labels. Grafana reads Prometheus. The local collector logs traces, and a production trace store requires a configured exporter.

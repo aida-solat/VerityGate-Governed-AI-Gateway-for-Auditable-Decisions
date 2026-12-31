@@ -1,5 +1,7 @@
 # VerityGate v1.2.1
 
+> **Known issues, added after release.** A later audit found defects in this version, including cached answers shared between prompts with different meanings, live traffic routed to the mock provider, invalid judge scores read as perfect scores, and ledger forks under concurrent writes. They are listed under **Unreleased** in the [changelog](../CHANGELOG.md).
+
 A repeated completion could return a decision ID that was missing from the ledger. Cache hits now get their own ledger entry with the incoming prompt, the reused evaluation and zero additional model cost.
 
 - Setting `REDIS_URL` now selects the Redis cache. The default local setup still uses memory.

@@ -5,6 +5,7 @@
 | Run the dashboard and API | [Project overview and quickstart](../README.md) |
 | Present the project in three minutes | [Demo script, prompts and expected outcomes](DEMO.md) |
 | Understand routing, evaluation and review | [Architecture and gate matrix](ARCHITECTURE.md) |
+| See what is proposed but not built | [Roadmap](ROADMAP.md) |
 | Run the Compose stack or examine cloud options | [Deployment and configuration](DEPLOYMENT.md) |
 | Understand trust boundaries and deployment requirements | [Threat model](THREAT_MODEL.md) |
 | Test or contribute a change | [Contributing guide](../CONTRIBUTING.md) |

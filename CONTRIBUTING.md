@@ -32,7 +32,12 @@ Backend:
 ```bash
 cd backend
 micromamba run -n veritygate pytest -q
+micromamba run -n veritygate python ../scripts/demo.py
 ```
+
+CI also runs the ledger tests on PostgreSQL and the cache tests on Redis. To do
+the same locally, set `TEST_POSTGRES_URL` to an empty database (its `public`
+schema is dropped) and `TEST_REDIS_URL`.
 
 Frontend:
 
