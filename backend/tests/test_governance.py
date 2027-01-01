@@ -45,3 +45,22 @@ def test_banned_claim_is_always_rejected():
 def test_model_cannot_self_approve_high_risk_on_failure():
     # The core guarantee: a failing high-risk decision is never auto-allowed.
     assert decide_gate(RiskLevel.high, _eval(False)) != GateStatus.allowed
+
+
+def test_mandatory_review_applies_to_a_perfect_score():
+    for risk in RiskLevel:
+        e = _eval(True).model_copy(update={"human_review_required": True})
+        assert decide_gate(risk, e) == GateStatus.needs_review
+
+
+def test_mandatory_review_does_not_rescue_a_banned_phrase():
+    e = _eval(False, ["banned_claim:'guaranteed'"]).model_copy(
+        update={"human_review_required": True})
+    assert decide_gate(RiskLevel.low, e) == GateStatus.rejected
+
+
+def test_missing_required_evidence_is_never_released_automatically():
+    # Until 1.3.0-dev a low-risk answer without its required citations was released.
+    for risk in RiskLevel:
+        assert decide_gate(risk, _eval(False, ["missing_required_citations"])) \
+            == GateStatus.needs_review

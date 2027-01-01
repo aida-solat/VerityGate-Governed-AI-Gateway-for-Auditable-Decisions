@@ -67,3 +67,9 @@ crash.*.log
 
 # Disposable demo ledgers
 .demo/
+
+# Downloaded model weights (scripts/fetch_models.py)
+.models/
+
+# Locally generated signing keys and checkpoints
+.checkpoints/

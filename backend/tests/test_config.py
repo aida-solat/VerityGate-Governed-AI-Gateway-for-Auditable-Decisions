@@ -44,7 +44,7 @@ def test_live_mode_without_key_refuses_to_start():
 @pytest.mark.parametrize("environment", ["production", "Production", "prod"])
 def test_production_never_runs_on_the_mock(environment):
     with pytest.raises(ValidationError, match="requires PROVIDER_MODE=live"):
-        settings(environment=environment)
+        settings(**{**SHARED, "environment": environment})
 
 
 @pytest.mark.parametrize("strategy", ["risk", "cost", "latency", "quality"])
@@ -98,13 +98,55 @@ def test_invalid_settings_refuse_to_start(values):
         settings(**values)
 
 
-def test_unknown_forced_provider_over_http(client):
-    before = len(client.get("/ledger/events").json())
-    r = client.post("/ai/complete", json={"prompt": "hi", "provider": "gpt5"})
+def test_unknown_forced_provider_over_http(as_user):
+    before = len(as_user("ana").get("/ledger/events").json())
+    r = as_user("olivia").post("/ai/complete", json={"prompt": "hi", "provider": "gpt5"})
     assert r.status_code == 422
     assert r.json()["detail"]["error"] == "provider_selection"
-    assert len(client.get("/ledger/events").json()) == before
+    assert len(as_user("ana").get("/ledger/events").json()) == before
 
 
-def test_metadata_reports_provider_mode(client):
-    assert client.get("/").json()["provider_mode"] == "mock"
+def test_profile_reports_provider_mode(as_user):
+    assert as_user("olivia").get("/me").json()["provider_mode"] == "mock"
+
+
+# --- Deployment profiles ---------------------------------------------------
+
+SHARED = dict(
+    deployment_profile="shared", auth_issuer="https://id.example.com",
+    auth_jwks_url="https://id.example.com/jwks.json", redis_url="redis://redis:6379/0",
+    database_url="postgresql+psycopg://vg_app:n0t-a-default@db/vg", retrieval_backend="postgres",
+)
+
+
+def test_a_complete_shared_configuration_is_accepted():
+    assert settings(**SHARED).uses_demo_issuer is False
+
+
+@pytest.mark.parametrize("change,message", [
+    ({"auth_issuer": ""}, "AUTH_ISSUER"),
+    ({"auth_issuer": "http://id.example.com"}, "https URL"),
+    ({"auth_jwks_url": ""}, "exactly one"),
+    ({"auth_jwks_url": "http://id.example.com/jwks"}, "must use https"),
+    ({"auth_jwks_file": "/keys.json"}, "exactly one"),
+    ({"auth_algorithms": "HS256"}, "asymmetric"),
+    ({"auth_algorithms": "RS256,none"}, "asymmetric"),
+    ({"auth_algorithms": ""}, "asymmetric"),
+    ({"demo_issuer": True}, "demo token issuer"),
+    ({"cors_allow_origins": "https://a.example,*"}, "explicit origins"),
+    ({"database_url": "sqlite:///x.db"}, "requires PostgreSQL"),
+    ({"database_url": "postgresql+psycopg://a:veritygate@db/vg"}, "default password"),
+    ({"database_url": "postgresql+psycopg://a@db/vg"}, "default password"),
+    ({"retrieval_backend": "reference"}, "RETRIEVAL_BACKEND"),
+    ({"redis_url": ""}, "REDIS_URL"),
+    ({"mock_fault_providers": True}, "MOCK_FAULT_PROVIDERS"),
+    ({"metrics_token": "short"}, "METRICS_TOKEN"),
+])
+def test_unsafe_shared_configuration_refuses_to_start(change, message):
+    with pytest.raises(ValidationError, match=message):
+        settings(**{**SHARED, **change})
+
+
+def test_production_requires_the_shared_profile():
+    with pytest.raises(ValidationError, match="DEPLOYMENT_PROFILE=shared"):
+        settings(environment="production", provider_mode="live", openai_api_key="k")

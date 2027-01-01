@@ -1,39 +1,30 @@
-"""Tamper-evident decision ledger.
+"""Tamper-evident decision ledger, one chain per tenant.
 
-Two linked structures are kept:
+`tenant_events`     Append-only. An event's hash covers its complete envelope:
+                    tenant, sequence, predecessor, type, actor, time and body.
+`tenant_decisions`  Current state of each decision, updated once by a review.
+`decision_content`  Raw text. Events hold only digests of it, so it can be
+                    redacted without breaking the chain.
 
-`decisions`      Current state of each decision, plus the original (v1) hash
-                 chain over input, evidence digest, output and gate outcome.
-                 Its schema and hash formula are unchanged, so rows written by
-                 earlier versions verify exactly as before.
+Verification recomputes every hash and checks that the other two tables still
+say what the events say.
 
-`ledger_events`  Append-only log. Each event's hash covers its whole payload:
-                 the original automated decision with policy, evidence,
-                 evaluation, provider and cache provenance; each human review;
-                 and each provider failure. Verification also checks that every
-                 `decisions` row still says what its events say.
-
-Rows from before the event log are never rewritten or backfilled. The first
-append to such a database writes one `legacy_anchor` event with a digest over
-all of them, which fixes their state from that moment on. It proves nothing
-about changes made earlier.
-
-Limits: hashes are unkeyed and stored next to the data. Someone who can write
-to the database can rebuild the whole log, or drop its newest events. Detecting
-that needs a head hash kept elsewhere (see `verify_chain(checkpoint=...)`).
+Limits: hashes are unkeyed and stored next to the data. Someone who controls
+the database can rebuild a whole chain or drop its newest events. Detecting
+that needs a signed checkpoint kept elsewhere (see /checkpointer).
 """
 from __future__ import annotations
 
-import hashlib
 import json
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Iterable
+from typing import Any, Callable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..core.hashing import canonical_json, chain_hash, stable_hash
-from ..db import DecisionRecord, LedgerEvent, ledger_snapshot, ledger_write
+from ..core.hashing import canonical_json, stable_hash
+from ..db import DecisionContent, TenantDecision, TenantEvent, ledger_snapshot, ledger_write, tenant_of
 from ..schemas import (
     Citation,
     CompletionResponse,
@@ -45,12 +36,16 @@ from ..schemas import (
     ReviewRequest,
     RiskLevel,
 )
+from ..security.access import Identity, Principal
 
+ENVELOPE_VERSION = 3
 GENESIS = "GENESIS"
 MAX_ISSUES = 20
+RELEASED = (GateStatus.allowed.value, GateStatus.warned.value)
 
-# Columns that a review changes. Everything else in a row is fixed at creation.
-_REVIEW_COLUMNS = ("reviewer", "review_decision", "review_note", "reviewed_at")
+# Checked in the same transaction that would release an answer. Returns a
+# reason to withhold it, or None.
+ReleaseCheck = Callable[[Session], "str | None"]
 
 
 class DecisionNotFound(LookupError):
@@ -58,307 +53,360 @@ class DecisionNotFound(LookupError):
 
 
 class ReviewConflict(RuntimeError):
-    """The decision is not (or no longer) awaiting review."""
+    """The review is not possible in the decision's current state."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class ReleaseBlocked(RuntimeError):
+    """Access or evidence changed while the answer was being produced. The
+    answer was not released; the block is recorded."""
+
+    def __init__(self, reason: str, event: TenantEvent) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.event = event
 
 
 # --------------------------------------------------------------------------
-# Event log
+# Append
 # --------------------------------------------------------------------------
 
-def _event_hash(seq: int, prev_hash: str, event_type: str, decision_id: str | None,
-                created_at: str, payload: str) -> str:
-    return stable_hash([2, seq, prev_hash, event_type, decision_id, created_at, payload])
+def hash_envelope(envelope: str) -> str:
+    """The domain prefix keeps event hashes distinct from any other digest."""
+    return stable_hash("veritygate.event.v3\n" + envelope)
 
 
-def _append(db: Session, event_type: str, decision_id: str | None,
-            payload: dict[str, Any], created_at: datetime | None = None) -> LedgerEvent:
-    """Append one event. Must run inside `ledger_write`."""
-    head = db.execute(select(LedgerEvent).order_by(LedgerEvent.seq.desc()).limit(1)).scalar()
-    if head is None and event_type != "legacy_anchor":
-        head = _anchor_legacy_rows(db)
+def append(db: Session, event_type: str, body: dict[str, Any], *,
+           principal: Principal | None, decision_id: str | None = None) -> TenantEvent:
+    """Append one event. Must run inside `ledger_write`. `principal` is None
+    only for operator tooling, which has no API identity."""
+    tenant_id = tenant_of(db)
+    head = db.execute(
+        select(TenantEvent).where(TenantEvent.tenant_id == tenant_id)
+        .order_by(TenantEvent.seq.desc()).limit(1)
+    ).scalar()
+    if head is None and event_type != "genesis":
+        head = append(db, "genesis", {}, principal=None)
+    # Times never go backwards within a chain, even if the clock does.
+    now = datetime.utcnow()
+    if head and now.isoformat() <= head.created_at:
+        now = datetime.fromisoformat(head.created_at) + timedelta(microseconds=1)
     seq = head.seq + 1 if head else 1
     prev_hash = head.event_hash if head else GENESIS
-    body = canonical_json(payload)
-    stamp = (created_at or datetime.utcnow()).isoformat()
-    event = LedgerEvent(
-        seq=seq, event_type=event_type, decision_id=decision_id, created_at=stamp,
-        payload=body, prev_hash=prev_hash,
-        event_hash=_event_hash(seq, prev_hash, event_type, decision_id, stamp, body),
+    envelope = canonical_json({
+        "v": ENVELOPE_VERSION,
+        "tenant": tenant_id,
+        "seq": seq,
+        "prev_hash": prev_hash,
+        "type": event_type,
+        "decision_id": decision_id,
+        "created_at": _stamp(now),
+        "actor": principal.actor() if principal else {"system": "operator-tooling"},
+        "body": body,
+    })
+    event = TenantEvent(
+        tenant_id=tenant_id, seq=seq, event_type=event_type, decision_id=decision_id,
+        created_at=_stamp(now), envelope=envelope, prev_hash=prev_hash,
+        event_hash=hash_envelope(envelope),
     )
     db.add(event)
     db.flush()
     return event
 
 
-def _anchor_legacy_rows(db: Session) -> LedgerEvent | None:
-    rows = _rows(db)
-    if not rows:
-        return None
-    issues = _check_decision_chain(rows)
-    return _append(db, "legacy_anchor", None, {
-        "schema": "veritygate.legacy_anchor/1",
-        "entries": len(rows),
-        "rows_digest": _rows_digest(rows, {}),
-        "chain_valid_when_anchored": not issues,
-        "issues_when_anchored": issues[:MAX_ISSUES],
-    })
+def _stamp(moment: datetime) -> str:
+    return moment.isoformat(timespec="microseconds")
 
 
-def _rows(db: Session) -> list[DecisionRecord]:
-    return list(db.execute(
-        select(DecisionRecord).order_by(DecisionRecord.created_at, DecisionRecord.decision_id)
-    ).scalars())
-
-
-def _iso(value: datetime | None) -> str | None:
-    return value.isoformat() if value else None
-
-
-def _rows_digest(rows: Iterable[DecisionRecord], first_reviews: dict[str, dict]) -> str:
-    """Digest of complete legacy rows. A row reviewed after it was anchored is
-    first wound back, using its review event, to how it was before."""
-    digest = hashlib.sha256()
-    for row in rows:
-        values = {c.name: getattr(row, c.name) for c in DecisionRecord.__table__.columns}
-        review = first_reviews.get(row.decision_id)
-        if review:
-            values.update(dict.fromkeys(_REVIEW_COLUMNS), status=review["from_status"])
-        values = {k: _iso(v) if isinstance(v, datetime) else v for k, v in values.items()}
-        digest.update(canonical_json(values).encode("utf-8") + b"\n")
-    return digest.hexdigest()
+def _without_text(citations: list[dict]) -> list[dict]:
+    """Ledger form of citations: everything but the evidence text."""
+    return [{k: v for k, v in c.items() if k != "snippet"} for c in citations]
 
 
 # --------------------------------------------------------------------------
 # Writes
 # --------------------------------------------------------------------------
 
-def record_decision(
-    db: Session,
-    *,
-    decision_id: str,
-    status: GateStatus,
-    risk_level: RiskLevel,
-    provider: str,
-    domain: str | None,
-    prompt: str,
-    output: str,
-    evidence: str,
-    citations: list[Citation],
-    evaluation: EvaluationResult,
-    cost_usd: float,
-    latency_ms: float,
-    cached: bool,
-    provenance: dict[str, Any] | None = None,
-) -> tuple[DecisionRecord, LedgerEvent]:
-    """Store a decision and its event in one transaction.
+@dataclass(frozen=True)
+class NewDecision:
+    decision_id: str
+    status: GateStatus
+    requested_risk: RiskLevel
+    risk_level: RiskLevel
+    domain: str
+    provider: str
+    prompt: str
+    output: str
+    citations: list[Citation]
+    evaluation: EvaluationResult
+    cost_usd: float
+    latency_ms: float
+    cached: bool
+    provenance: dict[str, Any]
 
-    `provenance` carries the request, provider, policy, config and cache
-    sections assembled by the gateway."""
+
+def record_decision(db: Session, principal: Principal, new: NewDecision,
+                    release_check: ReleaseCheck | None = None,
+                    on_commit: Callable[[Session], None] | None = None) -> TenantEvent:
+    """Store a decision, its content and its event in one transaction.
+
+    `on_commit` runs inside the same transaction, for state that must change
+    with the decision (the idempotency key)."""
+    citations = [c.model_dump(mode="json") for c in new.citations]
     with ledger_write(db):
-        prev = db.execute(
-            select(DecisionRecord).order_by(DecisionRecord.created_at.desc()).limit(1)
-        ).scalar()
-        prev_hash = prev.decision_hash if prev else None
-
-        # The v1 chain is ordered by time. Keep time strictly increasing even
-        # if the clock steps back or two appends share a microsecond.
-        created_at = datetime.utcnow()
-        if prev and created_at <= prev.created_at:
-            created_at = prev.created_at + timedelta(microseconds=1)
-
-        citation_dump = [c.model_dump(mode="json") for c in citations]
-        input_hash = stable_hash({"prompt": prompt, "risk": risk_level.value, "domain": domain})
-        evidence_hash = stable_hash(citation_dump)
-        output_hash = stable_hash(output)
-        decision_hash = chain_hash(
-            prev_hash, input_hash, evidence_hash, output_hash, status.value
-        )
-
-        rec = DecisionRecord(
-            decision_id=decision_id,
-            status=status.value,
-            gate_status=status.value,
-            risk_level=risk_level.value,
-            provider=provider,
-            domain=domain,
-            prompt=prompt,
-            output=output,
-            evidence=evidence,
-            input_hash=input_hash,
-            evidence_hash=evidence_hash,
-            output_hash=output_hash,
-            decision_hash=decision_hash,
-            prev_hash=prev_hash,
-            faithfulness=evaluation.faithfulness,
-            citation_coverage=evaluation.citation_coverage,
-            policy_score=evaluation.policy_score,
-            cost_usd=cost_usd,
-            latency_ms=latency_ms,
-            cached=cached,
-            created_at=created_at,
-        )
-        event = _append(db, "decision", decision_id, {
-            **(provenance or {}),
-            "schema": "veritygate.decision/1",
-            "decision": {
-                "gate_status": status.value,
-                "risk_level": risk_level.value,
-                "domain": domain,
-                "provider": provider,
-                "input_hash": input_hash,
-                "output_hash": output_hash,
-                "evidence_text_hash": stable_hash(evidence),
-                "evidence_hash": evidence_hash,
-                "decision_hash": decision_hash,
-                "prev_decision_hash": prev_hash,
-                "cost_usd": cost_usd,
-                "latency_ms": latency_ms,
-                "cached": cached,
-            },
-            "citations": citation_dump,
-            "evaluation": evaluation.model_dump(mode="json"),
-        }, created_at)
-        db.add(rec)
-    return rec, event
-
-
-def record_provider_failure(db: Session, *, request_id: str,
-                            payload: dict[str, Any]) -> LedgerEvent:
-    """Record that a request got no answer. There is no decision row."""
-    with ledger_write(db):
-        event = _append(db, "provider_failure", request_id,
-                        {**payload, "schema": "veritygate.provider_failure/1"})
+        reason = release_check(db) if release_check else None
+        if reason:
+            blocked = append(db, "release_blocked", {
+                "reason": reason, "released": False,
+                "prompt_hash": stable_hash(new.prompt), "output_hash": stable_hash(new.output),
+                **new.provenance,
+            }, principal=principal, decision_id=new.decision_id)
+        else:
+            blocked = None
+            event = append(db, "decision", {
+                **new.provenance,
+                "decision": {
+                    "gate_status": new.status.value,
+                    "released": new.status.value in RELEASED,
+                    "requested_risk": new.requested_risk.value,
+                    "risk_level": new.risk_level.value,
+                    "domain": new.domain,
+                    "provider": new.provider,
+                    "prompt_hash": stable_hash(new.prompt),
+                    "output_hash": stable_hash(new.output),
+                    "citations_hash": stable_hash(citations),
+                    "cost_usd": new.cost_usd,
+                    "latency_ms": new.latency_ms,
+                    "cached": new.cached,
+                },
+                "citations": _without_text(citations),
+                "evaluation": new.evaluation.model_dump(mode="json"),
+            }, principal=principal, decision_id=new.decision_id)
+            db.add(TenantDecision(
+                tenant_id=event.tenant_id, decision_id=new.decision_id, seq=event.seq,
+                requester_issuer=principal.identity.issuer,
+                requester_subject=principal.identity.subject,
+                domain=new.domain, requested_risk=new.requested_risk.value,
+                risk_level=new.risk_level.value, gate_status=new.status.value,
+                status=new.status.value, provider=new.provider,
+                faithfulness=new.evaluation.faithfulness,
+                citation_coverage=new.evaluation.citation_coverage,
+                policy_score=new.evaluation.policy_score,
+                cost_usd=new.cost_usd, latency_ms=new.latency_ms, cached=new.cached,
+                created_at=event.created_at,
+            ))
+            db.flush()
+            db.add(DecisionContent(
+                tenant_id=event.tenant_id, decision_id=new.decision_id, prompt=new.prompt,
+                output=new.output, citations=canonical_json(citations),
+            ))
+            if on_commit:
+                on_commit(db)
+    if blocked is not None:
+        raise ReleaseBlocked(reason or "", blocked)
     return event
 
 
-def record_review(db: Session, decision_id: str, req: ReviewRequest) -> LedgerEntry:
+def record_event(db: Session, principal: Principal | None, event_type: str,
+                 body: dict[str, Any], decision_id: str | None = None) -> TenantEvent:
+    """Append one event in its own transaction."""
+    with ledger_write(db):
+        event = append(db, event_type, body, principal=principal, decision_id=decision_id)
+    return event
+
+
+def _get(db: Session, model, decision_id: str):
+    return db.get(model, (tenant_of(db), decision_id), populate_existing=True)
+
+
+def _reviewable(db: Session, principal: Principal, decision_id: str) -> TenantDecision:
+    row = _get(db, TenantDecision, decision_id)
+    if row is None:
+        raise DecisionNotFound(decision_id)
+    if row.review_action or row.status not in (GateStatus.needs_review.value,
+                                               GateStatus.warned.value):
+        raise ReviewConflict("not_awaiting_review")
+    if (row.requester_issuer, row.requester_subject) == (
+            principal.identity.issuer, principal.identity.subject):
+        raise ReviewConflict("own_request")
+    return row
+
+
+def open_for_review(db: Session, principal: Principal,
+                    decision_id: str) -> tuple[LedgerEntry, DecisionContent]:
+    """Record that this reviewer read the withheld text, then return it. If the
+    access cannot be recorded, nothing is returned."""
+    with ledger_write(db):
+        _reviewable(db, principal, decision_id)
+        content = _get(db, DecisionContent, decision_id)
+        if content is None or content.output is None:
+            raise ReviewConflict("content_redacted")
+        append(db, "review_access", {"fields": ["prompt", "output", "citations"]},
+               principal=principal, decision_id=decision_id)
+    entry = get_entry(db, decision_id)
+    assert entry is not None
+    return entry, content
+
+
+def _has_opened(db: Session, principal: Principal, decision_id: str) -> bool:
+    return any(
+        json.loads(e.envelope)["actor"].get("subject") == principal.identity.subject
+        and json.loads(e.envelope)["actor"].get("issuer") == principal.identity.issuer
+        for e in db.execute(select(TenantEvent).where(
+            TenantEvent.tenant_id == tenant_of(db), TenantEvent.decision_id == decision_id,
+            TenantEvent.event_type == "review_access")).scalars()
+    )
+
+
+def record_review(db: Session, principal: Principal, decision_id: str, req: ReviewRequest,
+                  approval_check: Callable[[Session, TenantDecision, DecisionContent],
+                                           "str | None"]) -> LedgerEntry:
     """Resolve a withheld or warned decision exactly once.
 
-    Eligibility is checked under the writer lock, so of two simultaneous
-    reviews one is recorded and the other gets ReviewConflict."""
+    State is checked under the tenant's writer lock, so of two simultaneous
+    reviews one is recorded and the other gets ReviewConflict.
+    `approval_check` re-applies current policy before anything is released."""
     with ledger_write(db):
-        rec = db.get(DecisionRecord, decision_id, populate_existing=True)
-        if rec is None:
-            raise DecisionNotFound(decision_id)
-        if rec.reviewer is not None or rec.status not in (
-            GateStatus.needs_review.value, GateStatus.warned.value
-        ):
-            raise ReviewConflict(rec.status)
-
-        note = req.note
-        if req.decision == ReviewDecision.override:
-            # The original output stays as it is; the correction is a note.
-            note = (
-                f"{note or ''} | corrected_output_hash={stable_hash(req.corrected_output)}"
-                f" | corrected_output={req.corrected_output}"
-            ).strip(" |")
+        row = _reviewable(db, principal, decision_id)
+        if not _has_opened(db, principal, decision_id):
+            raise ReviewConflict("content_not_opened")
+        content = _get(db, DecisionContent, decision_id)
+        if req.decision != ReviewDecision.reject:
+            reason = approval_check(db, row, content)
+            if reason:
+                raise ReviewConflict(reason)
         to_status = (GateStatus.rejected if req.decision == ReviewDecision.reject
                      else GateStatus.allowed).value
-        reviewed_at = datetime.utcnow()
-
         original = _decision_event(db, decision_id)
-        _append(db, "review", decision_id, {
-            "schema": "veritygate.review/1",
+        event = append(db, "review", {
             "action": req.decision.value,
-            "reviewer": req.reviewer,
-            "reviewer_identity": "self-reported",
-            "note": req.note,
-            "corrected_output": req.corrected_output,
-            "from_status": rec.status,
+            "from_status": row.status,
             "to_status": to_status,
-            "original_gate_status": rec.gate_status,
-            "decision_hash": rec.decision_hash,
-            "decision_event_hash": original.event_hash if original else None,
-            "recorded_note": note,
-        }, reviewed_at)
-
-        rec.status = to_status
-        rec.reviewer = req.reviewer
-        rec.review_decision = req.decision.value
-        rec.review_note = note
-        rec.reviewed_at = reviewed_at
+            "released": to_status in RELEASED,
+            "original_gate_status": row.gate_status,
+            "decision_event_hash": original.event_hash,
+            "note_hash": stable_hash(req.note) if req.note else None,
+            "corrected_output_hash":
+                stable_hash(req.corrected_output) if req.corrected_output else None,
+        }, principal=principal, decision_id=decision_id)
+        row.status = to_status
+        row.reviewer_subject = principal.identity.subject
+        row.review_action = req.decision.value
+        row.reviewed_at = event.created_at
+        content.review_note = req.note
+        content.corrected_output = req.corrected_output
     entry = get_entry(db, decision_id)
     assert entry is not None
     return entry
+
+
+def redact_content(db: Session, decision_id: str, reason: str) -> TenantEvent:
+    """Erase a decision's raw text, keeping its digests. Operator tooling only:
+    the API's database role cannot clear these columns. The text cannot be
+    recovered from the ledger, but backups keep it until they expire."""
+    with ledger_write(db):
+        content = _get(db, DecisionContent, decision_id)
+        if content is None:
+            raise DecisionNotFound(decision_id)
+        event = append(db, "content_redacted", {"reason": reason}, principal=None,
+                       decision_id=decision_id)
+        content.prompt = content.output = content.citations = None
+        content.review_note = content.corrected_output = None
+    return event
 
 
 # --------------------------------------------------------------------------
 # Reads
 # --------------------------------------------------------------------------
 
-def _decision_event(db: Session, decision_id: str) -> LedgerEvent | None:
-    return db.execute(
-        select(LedgerEvent).where(LedgerEvent.decision_id == decision_id,
-                                  LedgerEvent.event_type == "decision")
-    ).scalar()
+def _decision_event(db: Session, decision_id: str) -> TenantEvent | None:
+    return db.execute(select(TenantEvent).where(
+        TenantEvent.tenant_id == tenant_of(db), TenantEvent.decision_id == decision_id,
+        TenantEvent.event_type == "decision")).scalar()
 
 
-def _to_entry(rec: DecisionRecord, event: LedgerEvent | None) -> LedgerEntry:
-    values = {name: getattr(rec, name) for name in LedgerEntry.model_fields
-              if hasattr(DecisionRecord, name)}
-    return LedgerEntry(
-        **values,
-        ledger_seq=event.seq if event else None,
-        ledger_event_hash=event.event_hash if event else None,
-        provenance=json.loads(event.payload) if event else None,
-    )
-
-
-def _to_view(event: LedgerEvent) -> LedgerEventView:
-    return LedgerEventView(
-        seq=event.seq, event_type=event.event_type, decision_id=event.decision_id,
-        created_at=event.created_at, payload=json.loads(event.payload),
-        prev_hash=None if event.prev_hash == GENESIS else event.prev_hash,
-        event_hash=event.event_hash,
-    )
+def _to_entry(row: TenantDecision, event: TenantEvent) -> LedgerEntry:
+    values = {n: getattr(row, n) for n in LedgerEntry.model_fields if hasattr(TenantDecision, n)}
+    return LedgerEntry(**values, event_hash=event.event_hash, prev_hash=event.prev_hash,
+                       provenance=json.loads(event.envelope)["body"])
 
 
 def get_entry(db: Session, decision_id: str) -> LedgerEntry | None:
-    rec = db.get(DecisionRecord, decision_id)
-    return _to_entry(rec, _decision_event(db, decision_id)) if rec else None
+    row = _get(db, TenantDecision, decision_id)
+    return _to_entry(row, _decision_event(db, decision_id)) if row else None
 
 
-def list_entries(db: Session, limit: int = 100, status: str | None = None) -> list[LedgerEntry]:
-    stmt = select(DecisionRecord).order_by(DecisionRecord.created_at.desc()).limit(limit)
+def list_entries(db: Session, *, limit: int = 100, status: str | None = None,
+                 requester: Identity | None = None) -> list[LedgerEntry]:
+    stmt = (select(TenantDecision, TenantEvent)
+            .join(TenantEvent, (TenantEvent.tenant_id == TenantDecision.tenant_id)
+                  & (TenantEvent.seq == TenantDecision.seq))
+            .where(TenantDecision.tenant_id == tenant_of(db))
+            .order_by(TenantDecision.seq.desc()).limit(limit))
     if status:
-        stmt = stmt.where(DecisionRecord.status == status)
-    recs = db.execute(stmt).scalars().all()
-    events = {e.decision_id: e for e in db.execute(
-        select(LedgerEvent).where(LedgerEvent.event_type == "decision",
-                                  LedgerEvent.decision_id.in_([r.decision_id for r in recs]))
-    ).scalars()}
-    return [_to_entry(r, events.get(r.decision_id)) for r in recs]
+        stmt = stmt.where(TenantDecision.status == status)
+    if requester:
+        stmt = stmt.where(TenantDecision.requester_issuer == requester.issuer,
+                          TenantDecision.requester_subject == requester.subject)
+    return [_to_entry(r, e) for r, e in db.execute(stmt).all()]
 
 
-def list_events(db: Session, *, limit: int = 100, event_type: str | None = None,
+def requested_by(db: Session, decision_id: str, identity: Identity) -> bool:
+    row = _get(db, TenantDecision, decision_id)
+    return row is not None and (row.requester_issuer, row.requester_subject) == (
+        identity.issuer, identity.subject)
+
+
+def get_content(db: Session, decision_id: str) -> DecisionContent | None:
+    return _get(db, DecisionContent, decision_id)
+
+
+def _to_view(event: TenantEvent) -> LedgerEventView:
+    return LedgerEventView(seq=event.seq, event_type=event.event_type,
+                           decision_id=event.decision_id, created_at=event.created_at,
+                           envelope=event.envelope, prev_hash=event.prev_hash,
+                           event_hash=event.event_hash)
+
+
+def list_events(db: Session, *, limit: int = 100, after_seq: int | None = None,
+                event_type: str | None = None,
                 decision_id: str | None = None) -> list[LedgerEventView]:
-    """Newest first, or the full history of one decision in order."""
-    stmt = select(LedgerEvent)
+    """Newest first. With `after_seq` or `decision_id`, oldest first."""
+    stmt = select(TenantEvent).where(TenantEvent.tenant_id == tenant_of(db))
     if event_type:
-        stmt = stmt.where(LedgerEvent.event_type == event_type)
+        stmt = stmt.where(TenantEvent.event_type == event_type)
     if decision_id:
-        stmt = stmt.where(LedgerEvent.decision_id == decision_id).order_by(LedgerEvent.seq)
-    else:
-        stmt = stmt.order_by(LedgerEvent.seq.desc())
+        stmt = stmt.where(TenantEvent.decision_id == decision_id)
+    if after_seq is not None:
+        stmt = stmt.where(TenantEvent.seq > after_seq)
+    ascending = decision_id or after_seq is not None
+    stmt = stmt.order_by(TenantEvent.seq if ascending else TenantEvent.seq.desc())
     return [_to_view(e) for e in db.execute(stmt.limit(limit)).scalars()]
 
 
-def cached_answer_matches_source(db: Session, response: CompletionResponse) -> bool:
-    """True if a cached answer is exactly what its source decision recorded.
+def head(db: Session) -> TenantEvent | None:
+    return db.execute(select(TenantEvent).where(TenantEvent.tenant_id == tenant_of(db))
+                      .order_by(TenantEvent.seq.desc()).limit(1)).scalar()
 
-    The cache is a separate, unauthenticated store. An entry that was altered,
-    or that came from another database, is treated as a miss."""
+
+def cached_answer_matches_source(db: Session, response: CompletionResponse) -> bool:
+    """True if a cached answer is exactly what its source decision recorded, in
+    this tenant. The cache is a separate, unauthenticated store: an entry that
+    was altered or came from elsewhere is treated as a miss."""
     event = _decision_event(db, response.decision_id)
-    if event is None or event.event_hash != response.ledger_event_hash:
+    if event is None or response.receipt is None or event.event_hash != response.receipt.event_hash:
         return False
-    payload = json.loads(event.payload)
+    body = json.loads(event.envelope)["body"]
+    citations = [c.model_dump(mode="json") for c in response.citations]
     return (
-        payload["decision"]["gate_status"] == GateStatus.allowed.value
-        and response.status == GateStatus.allowed
-        and payload["decision"]["output_hash"] == stable_hash(response.output)
-        and payload["decision"]["provider"] == response.provider
-        and payload["citations"] == [c.model_dump(mode="json") for c in response.citations]
-        and payload["evaluation"] == response.evaluation.model_dump(mode="json")
+        body["decision"]["gate_status"] == GateStatus.allowed.value == response.status.value
+        and body["decision"]["output_hash"] == stable_hash(response.output)
+        and body["decision"]["provider"] == response.provider
+        and body["decision"]["citations_hash"] == stable_hash(citations)
+        and body["evaluation"] == response.evaluation.model_dump(mode="json")
     )
 
 
@@ -370,170 +418,139 @@ def _issue(reason: str, *, decision_id: str | None = None, seq: int | None = Non
     return {"decision_id": decision_id, "seq": seq, "reason": reason}
 
 
-def _check_decision_chain(rows: list[DecisionRecord]) -> list[dict]:
-    """Verify the v1 chain by following its links from the first row."""
+def _check_chain(tenant_id: str, events: list[TenantEvent]) -> list[dict]:
     issues: list[dict] = []
-    children: dict[str | None, list[DecisionRecord]] = {}
-    for rec in rows:
-        children.setdefault(rec.prev_hash, []).append(rec)
-        if stable_hash(rec.output) != rec.output_hash:
-            issues.append(_issue("output tampered", decision_id=rec.decision_id))
-        if stable_hash({"prompt": rec.prompt, "risk": rec.risk_level,
-                        "domain": rec.domain}) != rec.input_hash:
-            issues.append(_issue("input tampered", decision_id=rec.decision_id))
-        if chain_hash(rec.prev_hash, rec.input_hash, rec.evidence_hash,
-                      rec.output_hash, rec.gate_status) != rec.decision_hash:
-            issues.append(_issue("chain broken", decision_id=rec.decision_id))
-
-    hashes = {rec.decision_hash for rec in rows}
-    for prev_hash, linked in children.items():
-        if prev_hash is not None and prev_hash not in hashes:
-            issues += [_issue("chain broken", decision_id=r.decision_id) for r in linked]
-        elif len(linked) > 1:
-            issues += [_issue("chain fork", decision_id=r.decision_id) for r in linked[1:]]
-    return _dedupe(issues)
-
-
-def _dedupe(issues: list[dict]) -> list[dict]:
-    seen: set[tuple] = set()
-    return [i for i in issues if not (key := tuple(i.values())) in seen and not seen.add(key)]
-
-
-def _check_event_chain(events: list[LedgerEvent]) -> list[dict]:
-    issues: list[dict] = []
-    prev_hash, expected_seq = GENESIS, 1
-    for e in events:
+    prev_hash = GENESIS
+    for expected_seq, e in enumerate(events, start=1):
+        where = {"decision_id": e.decision_id, "seq": e.seq}
         if e.seq != expected_seq or e.prev_hash != prev_hash:
-            issues.append(_issue("event missing or reordered", decision_id=e.decision_id, seq=e.seq))
-        if _event_hash(e.seq, e.prev_hash, e.event_type, e.decision_id,
-                       e.created_at, e.payload) != e.event_hash:
-            issues.append(_issue("event tampered", decision_id=e.decision_id, seq=e.seq))
-        prev_hash, expected_seq = e.event_hash, e.seq + 1
+            return issues + [_issue("event missing or reordered", **where)]
+        if hash_envelope(e.envelope) != e.event_hash:
+            issues.append(_issue("event tampered", **where))
+        else:
+            body = json.loads(e.envelope)
+            if (body["tenant"], body["seq"], body["prev_hash"], body["type"],
+                    body["decision_id"], body["created_at"]) != (
+                    tenant_id, e.seq, e.prev_hash, e.event_type, e.decision_id, e.created_at):
+                issues.append(_issue("event columns tampered", **where))
+        prev_hash = e.event_hash
     return issues
 
 
-def _check_rows_against_events(rows: list[DecisionRecord],
-                               events: list[LedgerEvent]) -> list[dict]:
-    """Every row must say what its events say, and every row needs an event or
-    the legacy anchor."""
+def _check_state(rows: list[TenantDecision], contents: dict[str, DecisionContent],
+                 events: list[TenantEvent]) -> list[dict]:
+    """Every row must say what its events say."""
     issues: list[dict] = []
-    decisions: dict[str, tuple[LedgerEvent, dict]] = {}
-    reviews: dict[str, tuple[LedgerEvent, dict]] = {}
-    anchor: dict | None = None
+    decisions: dict[str, tuple[TenantEvent, dict]] = {}
+    reviews: dict[str, tuple[TenantEvent, dict]] = {}
+    redacted: set[str | None] = set()
     for e in events:
-        payload = json.loads(e.payload)
+        envelope = json.loads(e.envelope)
         if e.event_type == "decision":
-            decisions[e.decision_id] = (e, payload)
+            decisions[str(e.decision_id)] = (e, envelope)
         elif e.event_type == "review":
-            if e.decision_id in reviews:
-                issues.append(_issue("duplicate review", decision_id=e.decision_id, seq=e.seq))
-            reviews[e.decision_id] = (e, payload)
-        elif e.event_type == "legacy_anchor":
-            anchor = payload
+            if e.decision_id in reviews or e.decision_id not in decisions:
+                issues.append(_issue("illegal review", decision_id=e.decision_id, seq=e.seq))
+            reviews[str(e.decision_id)] = (e, envelope)
+        elif e.event_type == "content_redacted":
+            redacted.add(e.decision_id)
 
     by_id = {r.decision_id: r for r in rows}
-    for decision_id in decisions.keys() | reviews.keys():
-        if decision_id not in by_id:
-            issues.append(_issue("decision record missing", decision_id=decision_id))
+    for decision_id in decisions.keys() - by_id.keys():
+        issues.append(_issue("decision record missing", decision_id=decision_id))
+    for decision_id in (by_id.keys() | contents.keys()) - decisions.keys():
+        issues.append(_issue("decision has no ledger event", decision_id=decision_id))
 
-    for rec in rows:
-        review = reviews.get(rec.decision_id)
-        if review:
-            event, p = review
-            expected = (p["to_status"], p["reviewer"], p["action"], p["recorded_note"],
-                        event.created_at)
-        elif rec.decision_id in decisions:
-            expected = (rec.gate_status, None, None, None, None)
-        else:
-            expected = None  # unreviewed legacy row: covered by the anchor digest
-        actual = (rec.status, rec.reviewer, rec.review_decision, rec.review_note,
-                  _iso(rec.reviewed_at))
-        if expected and actual != expected:
-            issues.append(_issue("review state tampered", decision_id=rec.decision_id))
-
-        if rec.decision_id not in decisions:
+    for decision_id, (event, envelope) in decisions.items():
+        row = by_id.get(decision_id)
+        if row is None:
             continue
-        event, p = decisions[rec.decision_id]
-        d, ev = p["decision"], p["evaluation"]
-        recorded = {
-            "gate_status": d["gate_status"], "risk_level": d["risk_level"],
-            "domain": d["domain"], "provider": d["provider"], "input_hash": d["input_hash"],
-            "output_hash": d["output_hash"], "evidence_hash": d["evidence_hash"],
-            "decision_hash": d["decision_hash"], "prev_hash": d["prev_decision_hash"],
-            "cost_usd": d["cost_usd"], "latency_ms": d["latency_ms"], "cached": d["cached"],
-            "faithfulness": ev["faithfulness"], "citation_coverage": ev["citation_coverage"],
-            "policy_score": ev["policy_score"],
+        where = {"decision_id": decision_id, "seq": event.seq}
+        d, evaluation = envelope["body"]["decision"], envelope["body"]["evaluation"]
+        review = reviews.get(decision_id)
+        expected = {
+            "seq": event.seq, "created_at": event.created_at,
+            "requester_issuer": envelope["actor"]["issuer"],
+            "requester_subject": envelope["actor"]["subject"],
+            **{k: d[k] for k in ("domain", "requested_risk", "risk_level", "gate_status",
+                                 "provider", "cost_usd", "latency_ms", "cached")},
+            **{k: evaluation[k] for k in ("faithfulness", "citation_coverage", "policy_score")},
+            "status": review[1]["body"]["to_status"] if review else d["gate_status"],
+            "reviewer_subject": review[1]["actor"]["subject"] if review else None,
+            "review_action": review[1]["body"]["action"] if review else None,
+            "reviewed_at": review[0].created_at if review else None,
         }
-        for field, value in recorded.items():
-            if getattr(rec, field) != value:
-                issues.append(_issue(f"{field} tampered", decision_id=rec.decision_id))
-        if _iso(rec.created_at) != event.created_at:
-            issues.append(_issue("created_at tampered", decision_id=rec.decision_id))
-        if stable_hash(rec.evidence) != d["evidence_text_hash"]:
-            issues.append(_issue("evidence tampered", decision_id=rec.decision_id))
-        if stable_hash(p["citations"]) != d["evidence_hash"]:
-            issues.append(_issue("citations inconsistent", decision_id=rec.decision_id))
-        source = (p.get("cache") or {}).get("source_decision_id")
-        if source and (source not in decisions
-                       or decisions[source][0].event_hash != p["cache"]["source_event_hash"]):
-            issues.append(_issue("cache source missing", decision_id=rec.decision_id))
+        issues += [_issue(f"{field} tampered", **where) for field, value in expected.items()
+                   if getattr(row, field) != value]
+        issues += _check_content(contents.get(decision_id), d,
+                                 review[1]["body"] if review else {},
+                                 decision_id in redacted, where)
+        cache = envelope["body"].get("cache")
+        if cache and (cache["source_decision_id"] not in decisions or
+                      decisions[cache["source_decision_id"]][0].event_hash
+                      != cache["source_event_hash"]):
+            issues.append(_issue("cache source missing", **where))
+    return issues
 
-    legacy = [r for r in rows if r.decision_id not in decisions]
-    if events:
-        anchored = anchor["entries"] if anchor else 0
-        if len(legacy) > anchored:
-            issues += [_issue("decision has no ledger event", decision_id=r.decision_id)
-                       for r in legacy[anchored:]]
-        elif len(legacy) < anchored:
-            issues.append(_issue("legacy records missing"))
-        if anchor and len(legacy) >= anchored and anchor["rows_digest"] != _rows_digest(
-            legacy[:anchored], {k: p for k, (_, p) in reviews.items()}
-        ):
-            issues.append(_issue("legacy records tampered"))
+
+def _check_content(content: DecisionContent | None, decision: dict, review: dict,
+                   redacted: bool, where: dict) -> list[dict]:
+    if content is None:
+        return [_issue("content missing", **where)]
+    digests = {
+        "prompt": decision["prompt_hash"], "output": decision["output_hash"],
+        "citations": decision["citations_hash"],
+        "review_note": review.get("note_hash"),
+        "corrected_output": review.get("corrected_output_hash"),
+    }
+    issues = []
+    for field, digest in digests.items():
+        value = getattr(content, field)
+        if redacted:
+            ok = value is None
+        elif value is None or digest is None:
+            ok = value is None and digest is None
+        else:
+            ok = stable_hash(json.loads(value) if field == "citations" else value) == digest
+        if not ok:
+            issues.append(_issue(f"{field} tampered", **where))
     return issues
 
 
 def verify_chain(db: Session, checkpoint: tuple[int, str] | None = None) -> dict:
-    """Recompute every hash and cross-check records against events.
+    """Recompute every hash of the session's tenant and cross-check its tables.
 
-    `checkpoint` is a (seq, event_hash) kept outside the database, such as the
-    receipt on a completion. It exposes a truncated or rebuilt log, which the
+    `checkpoint` is a (seq, event_hash) kept outside the database, such as a
+    response receipt. It exposes a truncated or rebuilt chain, which the
     database alone cannot reveal."""
+    tenant_id = tenant_of(db)
     with ledger_snapshot(db):
-        rows = _rows(db)
-        events = list(db.execute(select(LedgerEvent).order_by(LedgerEvent.seq)).scalars())
+        def load(model, order):
+            return list(db.execute(
+                select(model).where(model.tenant_id == tenant_id).order_by(order)).scalars())
 
-        issues = _check_decision_chain(rows)
-        event_issues = _check_event_chain(events)
-        # Payloads are only interpreted once their hashes check out.
-        event_issues += [] if event_issues else _check_rows_against_events(rows, events)
-        checkpoint_ok = None
+        events = load(TenantEvent, TenantEvent.seq)
+        rows = load(TenantDecision, TenantDecision.seq)
+        contents = {c.decision_id: c for c in load(DecisionContent, DecisionContent.decision_id)}
+        issues = _check_chain(tenant_id, events)
+        # Bodies are only interpreted once their hashes check out.
+        if not issues:
+            issues = _check_state(rows, contents, events)
+        found = None
         if checkpoint:
-            seq, expected = checkpoint
-            checkpoint_ok = any(e.seq == seq and e.event_hash == expected for e in events)
-            if not checkpoint_ok:
-                event_issues.append(_issue("checkpoint not found", seq=seq))
-        decided = {e.decision_id for e in events if e.event_type == "decision"}
-        head = events[-1] if events else None
-        result = {
-            "entries": len(rows),
-            "events": len(events),
-            # Rows from before the event log: only the v1 fields are chained.
-            "legacy_entries": sum(r.decision_id not in decided for r in rows),
-            "legacy_anchored": any(e.event_type == "legacy_anchor" for e in events),
-            "head": {"seq": head.seq, "event_hash": head.event_hash} if head else None,
-        }
-    all_issues = issues + event_issues
-    first = all_issues[0] if all_issues else None
+            found = any((e.seq, e.event_hash) == checkpoint for e in events)
+            if not found:
+                issues.append(_issue("checkpoint not found", seq=checkpoint[0]))
+        last = events[-1] if events else None
+        counts = {"entries": len(rows), "events": len(events),
+                  "head": {"seq": last.seq, "event_hash": last.event_hash} if last else None}
+    first = issues[0] if issues else None
     return {
-        "valid": not all_issues,
+        "valid": not issues,
         "broken_at": first["decision_id"] if first else None,
         "reason": first["reason"] if first else None,
-        **result,
-        "decision_chain_valid": not issues,
-        "event_log_valid": not event_issues,
-        "checkpoint_found": checkpoint_ok,
-        "issue_count": len(all_issues),
-        "issues": all_issues[:MAX_ISSUES],
+        **counts,
+        "checkpoint_found": found,
+        "issue_count": len(issues),
+        "issues": issues[:MAX_ISSUES],
     }
-

@@ -3,8 +3,8 @@
 Per-domain governance policies live as version-controlled YAML in
 `app/governance/policies/`. Compliance owners can tune thresholds and banned
 claims without touching application code. The registry loads them at startup
-and resolves the right policy for each request's domain. A domain without a
-policy is evaluated against `default`, and the evaluation says so.
+and finds the policy for each request's domain. A domain without a policy is
+refused.
 
 An invalid file stops startup. Running with fewer or looser rules than the
 repository describes would be worse than not running.
@@ -43,11 +43,10 @@ class PolicyRegistry:
     def __init__(self, policies: dict[str, DomainPolicy]) -> None:
         self._policies = policies
 
-    def resolve(self, domain: str | None) -> DomainPolicy:
-        """Return the policy for a domain, or the default policy."""
-        if domain and domain in self._policies:
-            return self._policies[domain]
-        return self._policies["default"]
+    def find(self, domain: str) -> DomainPolicy | None:
+        """The policy written for this domain. There is no fallback: a caller
+        must not get a laxer policy by naming an unknown domain."""
+        return self._policies.get(domain)
 
     def all(self) -> list[DomainPolicy]:
         # default first, then alphabetical.

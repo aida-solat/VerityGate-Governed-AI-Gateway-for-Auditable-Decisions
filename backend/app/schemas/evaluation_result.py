@@ -13,8 +13,8 @@ class EvaluationResult(BaseModel):
     failed_checks: list[str] = Field(default_factory=list)
     policy: str = "default"          # which domain policy was applied
     policy_version: str = ""         # content digest of that policy
-    # True when the requested domain has no policy and `default` was used.
-    policy_fallback: bool = False
+    # The policy sends this risk level to a person whatever the scores say.
+    human_review_required: bool = False
     judge: str = "heuristic"         # "heuristic" | "llm:<provider>"
     # Why an enabled LLM judge was not used. None when no fallback happened.
     judge_fallback_reason: Optional[str] = None

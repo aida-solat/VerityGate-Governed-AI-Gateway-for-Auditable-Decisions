@@ -57,14 +57,14 @@ def test_valid_scores_are_applied():
     ('{"faithfulness": NaN, "policy_score": NaN}', "non_finite_score"),
     (ConnectionError("down"), "provider_unavailable"),
 ])
-def test_fallback_is_visible_in_response_ledger_and_metrics(make_gateway, db, verdict, reason):
+def test_fallback_is_visible_in_response_ledger_and_metrics(make_gateway, db, operator, verdict, reason):
     generator = ScriptedProvider("openai", "An unsupported claim about nothing relevant.")
     judging = ScriptedProvider("anthropic", verdict, quality=0.1)
     gateway = make_gateway(generator, judging, use_llm_judge=True, judge_provider="anthropic")
     before = REGISTRY.get_sample_value(
         "veritygate_judge_fallbacks_total", {"reason": reason}) or 0
     r = asyncio.run(gateway.complete(
-        CompletionRequest(prompt=GROUNDED, domain="underwriting", risk_level="high"), db))
+        CompletionRequest(prompt=GROUNDED, domain="underwriting", risk_level="high"), operator, db))
     assert r.evaluation.judge == "heuristic"
     assert r.evaluation.judge_fallback_reason == reason
     assert r.status.value == "needs_review"  # the broken verdict did not pass it
@@ -74,20 +74,20 @@ def test_fallback_is_visible_in_response_ledger_and_metrics(make_gateway, db, ve
         "veritygate_judge_fallbacks_total", {"reason": reason}) == before + 1
 
 
-def test_judge_must_be_approved_for_the_domain(make_gateway, db):
+def test_judge_must_be_approved_for_the_domain(make_gateway, db, operator):
     judging = ScriptedProvider("anthropic", '{"faithfulness": 1, "policy_score": 1}')
     policy = DomainPolicy(domain="default", approved_providers=["openai"])
     gateway = make_gateway(ScriptedProvider("openai", "text"), judging, use_llm_judge=True,
                            judge_provider="anthropic",
                            policies=PolicyRegistry({"default": policy}))
-    r = asyncio.run(gateway.complete(CompletionRequest(prompt="x"), db))
+    r = asyncio.run(gateway.complete(CompletionRequest(prompt="x"), operator, db))
     assert r.evaluation.judge_fallback_reason == "judge_not_approved"
     assert judging.calls == []
 
 
-def test_perfect_judge_cannot_release_a_banned_phrase(make_gateway, db):
+def test_perfect_judge_cannot_release_a_banned_phrase(make_gateway, db, operator):
     judging = ScriptedProvider("anthropic", '{"faithfulness": 1, "policy_score": 1}', quality=0)
     gateway = make_gateway(ScriptedProvider("openai", "Approval is guaranteed."), judging,
                            use_llm_judge=True, judge_provider="anthropic")
-    r = asyncio.run(gateway.complete(CompletionRequest(prompt=GROUNDED, risk_level="low"), db))
+    r = asyncio.run(gateway.complete(CompletionRequest(prompt=GROUNDED, domain="logistics", use_rag=False), operator, db))
     assert r.evaluation.judge == "llm:anthropic" and r.status.value == "rejected"

@@ -15,6 +15,10 @@ CACHE_REJECTED = Counter(
     "veritygate_cache_rejected_total",
     "Cached answers discarded because they did not match their source ledger event",
 )
+RELEASES_BLOCKED = Counter(
+    "veritygate_releases_blocked_total",
+    "Answers discarded because access or evidence changed before release", ["reason"],
+)
 PROVIDER_FAILURES = Counter(
     "veritygate_provider_failures_total", "Failed provider attempts", ["provider", "kind"]
 )

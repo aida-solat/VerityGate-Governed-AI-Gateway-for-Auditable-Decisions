@@ -13,19 +13,23 @@ from app.providers.anthropic_provider import AnthropicProvider
 from app.providers.errors import FailureKind, ProviderCallError, ProviderSelectionError
 from app.providers.openai_provider import OpenAIProvider
 from app.schemas import CompletionRequest, DomainPolicy
+from app.security import directory
+from app.security.access import Identity
+from app.security.demo_issuer import ISSUER
 from app.service import CompletionFailed
-from tests.conftest import GROUNDED, ScriptedProvider
+from tests.conftest import ACME, GROUNDED, ScriptedProvider
 
 DOWN = ConnectionError("upstream down")
 
 
 def complete(gateway, db, **kw):
     req = CompletionRequest(**{"prompt": GROUNDED, "domain": "underwriting", **kw})
-    return asyncio.run(gateway.complete(req, db))
+    operator = directory.resolve(db, Identity(ISSUER, "olivia"), ACME)
+    return asyncio.run(gateway.complete(req, operator, db))
 
 
-def outcomes(attempts):
-    return [(a.provider, a.outcome) for a in attempts]
+def payload(event):
+    return json.loads(event.envelope)["body"]
 
 
 def test_transient_failure_is_retried(make_gateway, db):
@@ -42,12 +46,12 @@ def test_retries_are_bounded_and_the_failure_is_recorded(make_gateway, db):
     with pytest.raises(CompletionFailed) as exc:
         complete(gateway, db, risk_level="high")
     assert len(provider.calls) == 3
-    assert exc.value.failure.kind == FailureKind.unavailable
+    assert exc.value.kind == "unavailable"
     event, = ledger.list_events(db, decision_id=exc.value.request_id)
     assert event.event_type == "provider_failure"
-    assert event.payload["answer_released"] is False
-    assert len(event.payload["provider"]["attempts"]) == 3
-    assert "upstream down" not in json.dumps(event.payload)  # vendor text is not kept
+    assert payload(event)["released"] is False
+    assert len(payload(event)["provider"]["attempts"]) == 3
+    assert "upstream down" not in event.envelope  # vendor text is not kept
     assert ledger.list_entries(db) == [] and ledger.verify_chain(db)["valid"]
 
 
@@ -69,15 +73,15 @@ def test_slow_provider_times_out_within_the_deadline(make_gateway, db):
     with pytest.raises(CompletionFailed) as exc:
         complete(gateway, db)
     assert time.monotonic() - started < 2
-    assert exc.value.failure.kind == FailureKind.timeout
-    assert exc.value.failure.http_status == 504
-    assert len(exc.value.failure.attempts) <= 3
+    assert exc.value.kind == "timeout"
+    assert exc.value.http_status == 504
+    assert len(exc.value.attempts) <= 3
 
 
 def test_empty_answer_is_a_failure_not_a_decision(make_gateway, db):
     with pytest.raises(CompletionFailed) as exc:
         complete(make_gateway(ScriptedProvider("openai", "  ")), db)
-    assert exc.value.failure.kind == FailureKind.invalid_response
+    assert exc.value.kind == "invalid_response"
 
 
 def test_no_failover_unless_enabled(make_gateway, db):
@@ -129,12 +133,12 @@ def test_forced_provider_is_never_substituted(make_gateway, db):
 
 
 @pytest.mark.parametrize("name,status", [("mock-unavailable", 503), ("mock-timeout", 504)])
-def test_failure_over_http(client, name, status):
-    r = client.post("/ai/complete", json={"prompt": "x", "provider": name})
+def test_failure_over_http(as_user, name, status):
+    r = as_user("olivia").post("/ai/complete", json={"prompt": "x", "provider": name})
     detail = r.json()["detail"]
     assert r.status_code == status and detail["error"] == "provider_failure"
-    history = client.get(f"/ledger/{detail['request_id']}/events").json()
-    assert history[0]["event_hash"] == detail["ledger_event_hash"]
+    history = as_user("ana").get(f"/ledger/{detail['request_id']}/events").json()
+    assert history[0]["event_hash"] == detail["receipt"]["event_hash"]
 
 
 # --- Real SDKs against a fake transport: no network, no key ---------------
@@ -164,7 +168,7 @@ def test_sdk_status_errors_are_classified_after_one_request(make_gateway, db, bu
     gateway = make_gateway(build(handler), provider_max_retries=0)
     with pytest.raises(CompletionFailed) as exc:
         complete(gateway, db)
-    assert exc.value.failure.kind.value == kind
+    assert exc.value.kind == kind
     assert len(requests) == 1  # the SDK's own hidden retries are off
 
 
@@ -177,7 +181,7 @@ def test_sdk_transport_errors_are_classified(make_gateway, db, build, error, kin
 
     with pytest.raises(CompletionFailed) as exc:
         complete(make_gateway(build(handler), provider_max_retries=0), db)
-    assert exc.value.failure.kind.value == kind
+    assert exc.value.kind == kind
 
 
 def openai_body(text, finish="stop"):

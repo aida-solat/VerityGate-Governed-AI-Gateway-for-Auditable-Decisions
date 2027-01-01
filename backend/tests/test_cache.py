@@ -9,8 +9,9 @@ from app.cache import DecisionCache
 from app.cache_redis import RedisDecisionCache
 from app.governance import ledger
 from app.governance.policy import PolicyRegistry
+from app.rag.base import DocumentInput
 from app.schemas import CompletionRequest, DomainPolicy
-from tests.conftest import GROUNDED, ScriptedProvider
+from tests.conftest import ACME, GROUNDED, ScriptedProvider
 
 # Pairs that v1.2.1 served from one another's cache entries (cosine >= 0.92).
 COLLISIONS = [
@@ -35,8 +36,8 @@ def cache(request):
     if not url:
         pytest.skip("TEST_REDIS_URL not set")
     redis = pytest.importorskip("redis")
-    adapter = RedisDecisionCache(0.92, 60, redis.from_url(url, decode_responses=True))
-    adapter.PREFIX = f"vg:test:{uuid.uuid4().hex}:"
+    adapter = RedisDecisionCache(0.92, 60, redis.from_url(url, decode_responses=True),
+                                 deployment=f"test-{uuid.uuid4().hex[:12]}")
     yield adapter
     adapter.clear()
 
@@ -61,6 +62,13 @@ def test_scopes_are_isolated(cache):
     cache.put("approve the loan", {"v": 1}, scope="a")
     for semantic in (False, True):
         assert cache.get("approve the loan", scope="b", semantic=semantic) is None
+
+
+def test_tenants_are_isolated(cache):
+    cache.put("approve the loan", {"v": 1}, "s", "tenant-a")
+    for semantic in (False, True):
+        assert cache.get("approve the loan", "s", "tenant-b", semantic=semantic) is None
+    assert cache.get("approve the loan", "s", "tenant-a") is not None
 
 
 def test_clear_removes_everything(cache):
@@ -96,9 +104,9 @@ def test_redis_entries_carry_an_expiry():
     client = redis.from_url(url, decode_responses=True)
     cache = RedisDecisionCache(0.92, 60, client)
     scope = uuid.uuid4().hex
-    cache.put("p", {}, scope=scope)
-    assert 0 < client.ttl(cache._key(scope, "p")) <= 60
-    client.delete(cache._key(scope, "p"))
+    cache.put("p", {}, scope, "t")
+    assert 0 < client.ttl(cache._key("t", scope, "p")) <= 60
+    client.delete(cache._key("t", scope, "p"))
 
 
 def test_unreachable_redis_is_a_miss_but_a_failed_clear_is_loud():
@@ -113,9 +121,12 @@ def test_unreachable_redis_is_a_miss_but_a_failed_clear_is_loud():
 
 # --- Through the gateway ---------------------------------------------------
 
-def run(gateway, db, prompt=GROUNDED, **kw):
-    req = CompletionRequest(prompt=prompt, **{"domain": "underwriting", **kw})
-    return asyncio.run(gateway.complete(req, db))
+@pytest.fixture
+def run(db, operator):
+    def call(gateway, _db=None, prompt=GROUNDED, **kw):
+        req = CompletionRequest(prompt=prompt, **{"domain": "underwriting", **kw})
+        return asyncio.run(gateway.complete(req, operator, db))
+    return call
 
 
 @pytest.fixture
@@ -123,15 +134,15 @@ def provider():
     return ScriptedProvider("openai", ANSWER)
 
 
-def test_cache_hit_has_its_own_event_and_names_its_source(make_gateway, provider, db):
+def test_cache_hit_has_its_own_event_and_names_its_source(make_gateway, provider, db, run):
     gateway = make_gateway(provider)
     first, second = run(gateway, db), run(gateway, db)
     assert first.status.value == "allowed" and not first.cached
     assert second.cached and second.decision_id != first.decision_id
-    assert second.ledger_seq == first.ledger_seq + 1
+    assert second.receipt.seq == first.receipt.seq + 1
     assert second.cache.match == "exact"
     assert second.cache.source_decision_id == first.decision_id
-    assert second.cache.source_event_hash == first.ledger_event_hash
+    assert second.cache.source_event_hash == first.receipt.event_hash
     recorded = ledger.get_entry(db, second.decision_id).provenance["cache"]
     assert recorded["source_decision_id"] == first.decision_id
     # A third request still names the original, not the replay.
@@ -144,23 +155,29 @@ def test_cache_hit_has_its_own_event_and_names_its_source(make_gateway, provider
     {"prompt": GROUNDED + " "}, {"risk_level": "high"}, {"risk_level": "medium"},
     {"metadata": {"applicant": 2}}, {"provider": "openai"}, {"domain": None},
 ])
-def test_any_request_difference_is_a_miss(make_gateway, provider, db, change):
+def test_any_request_difference_is_a_miss(make_gateway, provider, db, run, change):
     gateway = make_gateway(provider)
     run(gateway, db)
     assert not run(gateway, db, **change).cached
 
 
-def test_corpus_policy_and_config_changes_invalidate(make_gateway, provider, db):
+def test_corpus_policy_and_config_changes_invalidate(make_gateway, provider, db, run):
     gateway = make_gateway(provider)
     run(gateway, db)
 
-    gateway.retriever.store.add("policy-003", "New rule.", {"domain": "underwriting"})
+    store = gateway.store
+    document = DocumentInput(title="t", source="s", domain="underwriting", text="New rule.")
+    store.publish(db, ACME, "policy-003", store.prepare(document))
     assert not run(gateway, db).cached
-    gateway.retriever.store._docs[-1].text = "New rule, edited in place."
+    assert run(gateway, db).cached
+    edited = document.model_copy(update={"text": "New rule, edited."})
+    store.publish(db, ACME, "policy-003", store.prepare(edited))
+    assert not run(gateway, db).cached
+    store.revoke(db, ACME, "policy-003")
     assert not run(gateway, db).cached
     assert run(gateway, db).cached
 
-    policy = gateway.policies.resolve("underwriting")
+    policy = gateway.policies.find("underwriting")
     changed = policy.model_copy(update={"min_faithfulness": 0.71})
     gateway.policies = PolicyRegistry({"default": policy, "underwriting": changed})
     assert not run(gateway, db).cached
@@ -170,7 +187,7 @@ def test_corpus_policy_and_config_changes_invalidate(make_gateway, provider, db)
     assert not run(gateway, db).cached
 
 
-def test_semantic_matching_needs_policy_opt_in_and_low_risk(make_gateway, provider, db):
+def test_semantic_matching_needs_policy_opt_in_and_low_risk(make_gateway, provider, db, run):
     rules = dict(min_faithfulness=0, min_citation_coverage=0, min_policy_score=0)
     first, second = COLLISIONS[0]
     for opted_in, risk, expected in [(False, "low", False), (True, "low", True),
@@ -189,9 +206,10 @@ def test_semantic_matching_needs_policy_opt_in_and_low_risk(make_gateway, provid
     lambda p: p["evaluation"].update(faithfulness=1.0),
     lambda p: p["citations"][0].update(snippet="forged"),
     lambda p: p.update(decision_id="from-another-database"),
+    lambda p: p["receipt"].update(event_hash="0" * 64),
     lambda p: p.clear(),
 ])
-def test_altered_cache_entry_is_not_served(make_gateway, provider, db, tamper):
+def test_altered_cache_entry_is_not_served(make_gateway, provider, db, run, tamper):
     gateway = make_gateway(provider)
     run(gateway, db)
     (key, (expires, scope, vector, payload)), = gateway.cache._entries.items()
@@ -200,13 +218,13 @@ def test_altered_cache_entry_is_not_served(make_gateway, provider, db, tamper):
     assert not result.cached and result.output == ANSWER
 
 
-def test_cache_can_be_disabled(make_gateway, provider, db):
+def test_cache_can_be_disabled(make_gateway, provider, db, run):
     gateway = make_gateway(provider, cache_enabled=False)
     run(gateway, db)
     assert not run(gateway, db).cached
 
 
-def test_only_allowed_answers_are_cached(make_gateway, db):
+def test_only_allowed_answers_are_cached(make_gateway, db, run):
     gateway = make_gateway(ScriptedProvider("openai", "Approval is guaranteed."))
     assert run(gateway, db).status.value == "rejected"
     assert len(gateway.cache) == 0

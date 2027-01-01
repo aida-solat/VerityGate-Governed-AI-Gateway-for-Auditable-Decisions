@@ -1,31 +1,57 @@
-from datetime import datetime
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .enums import GateStatus, RiskLevel
 from .evaluation_result import EvaluationResult
 
+MAX_PROMPT = 8_000
+MAX_METADATA = 4_000
+
 
 class CompletionRequest(BaseModel):
-    prompt: str = Field(..., description="The user/application prompt.")
+    """`domain` and `risk_level` are requests. The tenant's configuration
+    decides which domains exist, and can only raise the risk level."""
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(..., min_length=1, max_length=MAX_PROMPT)
     risk_level: RiskLevel = RiskLevel.low
-    domain: Optional[str] = Field(None, description="Vertical context, e.g. 'underwriting'.")
+    domain: Optional[str] = Field(None, max_length=100)
     use_rag: bool = True
-    provider: Optional[str] = Field(None, description="Force a provider; otherwise router decides.")
+    provider: Optional[str] = Field(None, max_length=100,
+                                    description="Force a provider; otherwise the router decides.")
     metadata: dict[str, Any] = Field(
         default_factory=dict,
         description="Caller context. Not sent to the provider or stored; its digest is part "
                     "of the cache key and the ledger event.",
     )
 
+    @field_validator("metadata")
+    @classmethod
+    def _bounded(cls, value: dict) -> dict:
+        if len(str(value)) > MAX_METADATA:
+            raise ValueError(f"metadata is limited to {MAX_METADATA} characters")
+        return value
+
+    @field_validator("prompt")
+    @classmethod
+    def _storable(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("prompt contains a NUL character")
+        return value
+
 
 class Citation(BaseModel):
+    """One retrieved chunk of one document revision."""
     doc_id: str
+    revision: int = 1
+    chunk: int = 0
     snippet: str
     score: float
-    source: Optional[str] = None        # e.g. "credit_policy_v3"
-    content_hash: Optional[str] = None  # SHA-256 of the full document text
+    source: Optional[str] = None
+    content_hash: Optional[str] = None  # SHA-256 of `snippet`
+    # How the chunk was found: ranks and scores per retrieval channel.
+    retrieval: dict[str, Optional[float]] = Field(default_factory=dict)
 
 
 class CacheProvenance(BaseModel):
@@ -34,7 +60,14 @@ class CacheProvenance(BaseModel):
     similarity: float
     source_decision_id: str
     source_event_hash: str
-    source_created_at: datetime
+
+
+class Receipt(BaseModel):
+    """Identifies one ledger event. A caller who keeps it can later check that
+    the ledger still contains exactly this event."""
+    tenant_id: str
+    seq: int
+    event_hash: str
 
 
 class CompletionResponse(BaseModel):
@@ -42,15 +75,30 @@ class CompletionResponse(BaseModel):
     status: GateStatus
     output: str
     provider: str
-    risk_level: RiskLevel
+    domain: str
+    requested_risk: RiskLevel
+    risk_level: RiskLevel               # effective, after tenant and policy minimums
     citations: list[Citation] = Field(default_factory=list)
     evaluation: EvaluationResult
     cost_usd: float
-    latency_ms: float
+    latency_ms: float                   # until just before the ledger commit
     cached: bool = False
     cache: Optional[CacheProvenance] = None
-    created_at: datetime
-    # Ledger receipt. A caller that stores it can later check that the ledger
-    # still contains this exact event (GET /ledger/verify?seq=&event_hash=).
-    ledger_seq: Optional[int] = None
-    ledger_event_hash: Optional[str] = None
+    created_at: str = ""
+    receipt: Optional[Receipt] = None
+
+
+class DecisionOutcome(BaseModel):
+    """What the original requester may see of a decision at any time."""
+    decision_id: str
+    status: GateStatus                  # effective, after any review
+    gate_status: GateStatus
+    domain: str
+    risk_level: RiskLevel
+    released: bool
+    # The answer, or the reviewer's correction. None while withheld or rejected.
+    output: Optional[str] = None
+    corrected: bool = False
+    created_at: str
+    reviewed_at: Optional[str] = None
+    receipt: Receipt                    # of the event that set the current status

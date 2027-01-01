@@ -1,24 +1,48 @@
 from functools import lru_cache
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Score = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
+ASYMMETRIC_ALGORITHMS = frozenset({"RS256", "PS256", "ES256", "ES384", "EdDSA"})
+_DEFAULT_PASSWORDS = {"", "veritygate", "postgres", "password", "changeme", "admin"}
 
 
 class Settings(BaseSettings):
     """Central configuration, validated at startup.
 
-    With no configuration at all, VerityGate runs in `mock` provider mode with a
-    local SQLite ledger. Ambiguous combinations (keys without an explicit mode,
-    live mode without keys, production without live mode) refuse to start.
+    With no configuration at all, VerityGate runs as an offline demo: mock
+    provider, local SQLite, synthetic tenants and an in-memory token issuer.
+    Combinations that would be ambiguous or unsafe refuse to start.
     """
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_name: str = "VerityGate"
     environment: str = "development"
+
+    # demo         offline, synthetic tenants, demo token issuer, SQLite allowed
+    # integration  the real PostgreSQL stack on one machine, demo issuer allowed
+    # shared       anything other people can reach: no demo features at all
+    deployment_profile: Literal["demo", "integration", "shared"] = "demo"
+    # Separates Redis keys of deployments that share a server.
+    deployment_id: str = Field("local", pattern=r"^[a-z0-9-]{1,40}$")
+
+    # --- Identity --- every application route needs a token in every profile
+    auth_issuer: str = ""
+    auth_audience: str = "veritygate-api"
+    auth_algorithms: str = "RS256,ES256"
+    auth_jwks_url: str = ""
+    auth_jwks_file: str = ""
+    # Mints tokens for the synthetic users. None = on in the demo profile only.
+    demo_issuer: bool | None = None
+    # Browsers reach the API through the dashboard's own origin, so no other
+    # origin needs access by default.
+    cors_allow_origins: str = ""
+    # Bearer token for /metrics. Empty = the endpoint does not exist.
+    metrics_token: str = ""
 
     database_url: str = "sqlite:///./veritygate.db"
 
@@ -80,6 +104,64 @@ class Settings(BaseSettings):
     otel_enabled: bool = False
     otel_exporter_endpoint: str = "http://localhost:4317"
     otel_service_name: str = "veritygate-backend"
+
+    # --- Evidence ---
+    # reference: small in-memory keyword store for the demo and tests.
+    # postgres: persistent lexical + dense retrieval (pgvector).
+    retrieval_backend: Literal["reference", "postgres"] = "reference"
+    # Evidence sent to a provider. Chunks that do not fit are not cited either.
+    context_max_chars: int = Field(12_000, ge=500, le=200_000)
+
+    @property
+    def algorithms(self) -> list[str]:
+        return [a.strip() for a in self.auth_algorithms.split(",") if a.strip()]
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
+
+    @property
+    def uses_demo_issuer(self) -> bool:
+        return self.deployment_profile == "demo" if self.demo_issuer is None else self.demo_issuer
+
+    @model_validator(mode="after")
+    def _profile_is_safe(self) -> "Settings":
+        problems: list[str] = []
+        profile = self.deployment_profile
+        if set(self.algorithms) - ASYMMETRIC_ALGORITHMS or not self.algorithms:
+            problems.append("AUTH_ALGORITHMS may only list asymmetric algorithms")
+        if not self.uses_demo_issuer:
+            if not self.auth_issuer or not self.auth_audience:
+                problems.append("AUTH_ISSUER and AUTH_AUDIENCE are required")
+            if bool(self.auth_jwks_url) == bool(self.auth_jwks_file):
+                problems.append("set exactly one of AUTH_JWKS_URL and AUTH_JWKS_FILE")
+        if self.auth_jwks_url and urlsplit(self.auth_jwks_url).scheme != "https":
+            problems.append("AUTH_JWKS_URL must use https")
+        if self.environment.lower() in {"production", "prod"} and profile != "shared":
+            problems.append("ENVIRONMENT=production requires DEPLOYMENT_PROFILE=shared")
+        if profile != "demo":
+            if not self.database_url.startswith("postgresql"):
+                problems.append(f"the {profile} profile requires PostgreSQL")
+            if self.retrieval_backend != "postgres":
+                problems.append(f"the {profile} profile requires RETRIEVAL_BACKEND=postgres")
+        if profile == "shared":
+            if self.uses_demo_issuer:
+                problems.append("the demo token issuer is not allowed in the shared profile")
+            if self.mock_fault_providers:
+                problems.append("MOCK_FAULT_PROVIDERS is not allowed in the shared profile")
+            if urlsplit(self.auth_issuer).scheme != "https":
+                problems.append("AUTH_ISSUER must be an https URL")
+            if "*" in self.cors_origins:
+                problems.append("CORS_ALLOW_ORIGINS must list explicit origins")
+            if (urlsplit(self.database_url).password or "") in _DEFAULT_PASSWORDS:
+                problems.append("DATABASE_URL uses an empty or default password")
+            if not self.redis_url:
+                problems.append("REDIS_URL is required for limits shared by all replicas")
+            if self.metrics_token and len(self.metrics_token) < 24:
+                problems.append("METRICS_TOKEN must have at least 24 characters")
+        if problems:
+            raise ValueError("unsafe or incomplete configuration: " + "; ".join(problems))
+        return self
 
     @model_validator(mode="after")
     def _provider_mode_is_unambiguous(self) -> "Settings":

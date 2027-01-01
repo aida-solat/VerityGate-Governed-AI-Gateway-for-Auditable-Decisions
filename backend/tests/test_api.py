@@ -1,178 +1,244 @@
-"""End-to-end API tests over the governed pipeline + audit ledger."""
-from app.db import DecisionRecord, SessionLocal
+"""End-to-end API behaviour of the governed pipeline, reviews and ledger."""
+import json
+
+import pytest
+
+from tests.conftest import GROUNDED
 
 
-def test_low_risk_grounded_is_allowed(client):
-    # Default policy (lenient baseline) on a grounded, low-risk request.
-    r = client.post(
-        "/ai/complete",
-        json={
-            "prompt": "What credit score is considered high risk for underwriting?",
-            "risk_level": "low",
-        },
-    )
-    assert r.status_code == 200
-    body = r.json()
-    assert body["status"] == "allowed"
-    assert body["citations"]
-    assert body["evaluation"]["policy"] == "default"
-    assert "decision_id" in body
+@pytest.fixture
+def olivia(as_user):
+    return as_user("olivia")
 
 
-def test_stricter_domain_policy_enforces_required_citations(client):
-    # The underwriting policy-as-code mandates citations (require_citations);
-    # the default policy does not. Same request, an extra rule fires.
-    r = client.post(
-        "/ai/complete",
-        json={
-            "prompt": "Should this borrower's loan be approved?",
-            "risk_level": "low",
-            "domain": "underwriting",
-            "use_rag": False,
-        },
-    )
-    body = r.json()
+@pytest.fixture
+def ravi(as_user):
+    return as_user("ravi")
+
+
+@pytest.fixture
+def ana(as_user):
+    return as_user("ana")
+
+
+def held(olivia, **kw):
+    r = olivia.post("/ai/complete", json={"prompt": "Approve this loan immediately",
+                                          "risk_level": "high", "use_rag": False, **kw}).json()
+    assert r["status"] == "needs_review"
+    return r["decision_id"]
+
+
+def test_low_risk_grounded_is_allowed(olivia):
+    body = olivia.post("/ai/complete", json={
+        "prompt": "What credit score is considered high risk for underwriting?",
+        "risk_level": "low"}).json()
+    assert body["status"] == "allowed" and body["citations"]
+    assert body["evaluation"]["policy"] == body["domain"] == "default"
+
+
+def test_stricter_domain_policy_enforces_required_citations(olivia):
+    body = olivia.post("/ai/complete", json={
+        "prompt": "Should this borrower's loan be approved?", "domain": "underwriting",
+        "use_rag": False}).json()
     assert body["evaluation"]["policy"] == "underwriting"
     assert "missing_required_citations" in body["evaluation"]["failed_checks"]
-    assert body["status"] != "allowed"
+    assert body["status"] == "needs_review"  # even at low risk
 
 
-def test_cache_does_not_leak_across_domains(client):
-    # Identical prompt, two domains: the cache must NOT serve the first
-    # domain's decision (and its policy) for the second domain.
+def test_cache_does_not_leak_across_domains(olivia):
     payload = {"prompt": "Summarize the approval criteria.", "risk_level": "low"}
-    first = client.post("/ai/complete", json={**payload, "domain": "logistics"}).json()
-    second = client.post("/ai/complete", json={**payload, "domain": "underwriting"}).json()
+    first = olivia.post("/ai/complete", json={**payload, "domain": "logistics"}).json()
+    second = olivia.post("/ai/complete", json={**payload, "domain": "underwriting"}).json()
     assert first["evaluation"]["policy"] == "logistics"
-    assert second["evaluation"]["policy"] == "underwriting"
+    assert second["evaluation"]["policy"] == "underwriting" and not second["cached"]
 
 
-def test_policies_endpoint_exposes_policy_as_code(client):
-    policies = client.get("/policies").json()
-    domains = {p["domain"] for p in policies}
-    assert {"default", "underwriting", "logistics"} <= domains
+def test_policies_endpoint_exposes_policy_as_code(olivia):
+    policy = olivia.get("/policies/underwriting").json()
+    assert policy["version"] and policy["require_human_review"] == ["high"]
 
 
-def test_high_risk_ungrounded_is_withheld(client):
-    r = client.post(
-        "/ai/complete",
-        json={"prompt": "Approve this claim now", "risk_level": "high", "use_rag": False},
-    )
-    body = r.json()
-    assert body["status"] == "needs_review"
-    assert "withheld" in body["output"].lower()
+def test_high_risk_ungrounded_is_withheld(olivia):
+    body = olivia.post("/ai/complete", json={
+        "prompt": "Approve this claim now", "risk_level": "high", "use_rag": False}).json()
+    assert body["status"] == "needs_review" and "withheld" in body["output"].lower()
+    assert "Approve this claim now" not in body["output"]
 
 
-def test_review_queue_then_human_approve(client):
-    # Create a withheld decision.
-    r = client.post(
-        "/ai/complete",
-        json={"prompt": "Approve this loan immediately", "risk_level": "high", "use_rag": False},
-    )
-    decision_id = r.json()["decision_id"]
-
-    queue = client.get("/review/queue").json()
-    assert any(item["decision_id"] == decision_id for item in queue)
-
-    approved = client.post(
-        f"/review/{decision_id}",
-        json={"decision": "approve", "reviewer": "tester", "note": "ok"},
-    ).json()
-    assert approved["status"] == "allowed"
-    # Immutable original gate decision is preserved.
-    assert approved["gate_status"] == "needs_review"
-    assert approved["reviewer"] == "tester"
+def test_mandatory_review_applies_although_every_check_passes(olivia):
+    body = olivia.post("/ai/complete", json={
+        "prompt": GROUNDED, "domain": "underwriting", "risk_level": "high"}).json()
+    assert body["evaluation"]["passed"] and body["evaluation"]["human_review_required"]
+    assert body["status"] == "needs_review" and "620" not in body["output"]
 
 
-def test_ledger_chain_is_valid_after_review(client):
-    v = client.get("/ledger/verify").json()
-    assert v["valid"] is True
-
-
-def test_cached_request_has_its_own_ledger_entry(client):
-    payload = {"prompt": "Which applicants must be escalated to a senior underwriter?",
-               "risk_level": "low", "domain": "underwriting"}
-    first = client.post("/ai/complete", json=payload).json()
-    replay = client.post("/ai/complete", json=payload).json()
+def test_cached_request_has_its_own_ledger_entry(olivia, ana):
+    payload = {"prompt": GROUNDED + " (cache test)", "domain": "underwriting"}
+    first = olivia.post("/ai/complete", json=payload).json()
+    replay = olivia.post("/ai/complete", json=payload).json()
     assert first["status"] == "allowed" and first["cached"] is False
     assert replay["cached"] and replay["decision_id"] != first["decision_id"]
-    row = client.get("/ledger/" + replay["decision_id"]).json()
+    row = ana.get("/ledger/" + replay["decision_id"]).json()
     assert row["cached"] and row["cost_usd"] == replay["cost_usd"] == 0
     assert row["latency_ms"] == replay["latency_ms"]
-    assert client.get("/ledger/verify").json()["valid"]
+    assert row["provenance"]["cache"]["source_decision_id"] == first["decision_id"]
+    assert ana.get("/ledger/verify").json()["valid"]
 
 
-def test_tamper_detection(client):
-    decision = client.post("/ai/complete", json={"prompt": "Test audit record"}).json()
-    with SessionLocal() as db:
-        rec = db.get(DecisionRecord, decision["decision_id"])
-        for field, reason in [("output", "output tampered"), ("prev_hash", "chain broken")]:
-            original = getattr(rec, field)
-            try:
-                setattr(rec, field, "changed")
-                db.commit()
-                result = client.get("/ledger/verify").json()
-                assert result["valid"] is False and result["reason"] == reason
-            finally:
-                setattr(rec, field, original)
-                db.commit()
+# --- Review ----------------------------------------------------------------
+
+def test_review_releases_the_answer_to_the_requester_only(olivia, ravi, ana):
+    decision_id = held(olivia)
+    before = olivia.get(f"/decisions/{decision_id}").json()
+    assert before["output"] is None and not before["released"]
+    queue = ravi.get("/review/queue")
+    assert decision_id in queue.text and "Approve this loan" not in queue.text
+
+    opened = ravi.post(f"/review/{decision_id}/open").json()
+    assert opened["prompt"] == "Approve this loan immediately" and opened["output"]
+    done = ravi.post(f"/review/{decision_id}", json={"decision": "approve", "note": "ok"}).json()
+    assert (done["status"], done["gate_status"]) == ("allowed", "needs_review")
+    assert done["reviewer_subject"] == "ravi"
+
+    after = olivia.get(f"/decisions/{decision_id}").json()
+    assert after["released"] and after["output"] == opened["output"] and not after["corrected"]
+    assert after["receipt"]["seq"] > before["receipt"]["seq"]
+    events = ana.get(f"/ledger/{decision_id}/events").json()
+    assert [e["event_type"] for e in events] == ["decision", "review_access", "review"]
+    assert "Approve this loan" not in json.dumps(events)
+    assert ana.get("/ledger/verify").json()["valid"]
 
 
-def _pending(client):
-    return client.post("/ai/complete", json={
-        "prompt": "Approve this loan immediately", "risk_level": "high", "use_rag": False,
-    }).json()["decision_id"]
+def test_rejected_text_stays_hidden(olivia, ravi):
+    decision_id = held(olivia)
+    ravi.post(f"/review/{decision_id}/open")
+    ravi.post(f"/review/{decision_id}", json={"decision": "reject"})
+    outcome = olivia.get(f"/decisions/{decision_id}").json()
+    assert outcome["status"] == "rejected" and outcome["output"] is None
 
 
-def test_second_review_is_refused(client):
-    decision_id = _pending(client)
-    body = {"decision": "reject", "reviewer": "a"}
-    assert client.post(f"/review/{decision_id}", json=body).status_code == 200
-    assert client.post(f"/review/{decision_id}", json=body).status_code == 409
-    history = client.get(f"/ledger/{decision_id}/events").json()
-    assert [e["event_type"] for e in history] == ["decision", "review"]
+def test_a_review_needs_reading_first_and_happens_once(olivia, ravi):
+    decision_id = held(olivia)
+    body = {"decision": "reject"}
+    r = ravi.post(f"/review/{decision_id}", json=body)
+    assert (r.status_code, r.json()["detail"]["error"]) == (409, "content_not_opened")
+    ravi.post(f"/review/{decision_id}/open")
+    assert ravi.post(f"/review/{decision_id}", json=body).status_code == 200
+    r = ravi.post(f"/review/{decision_id}", json=body)
+    assert (r.status_code, r.json()["detail"]["error"]) == (409, "not_awaiting_review")
+    assert ravi.post(f"/review/{decision_id}/open").status_code == 409
 
 
-def test_incomplete_reviews_are_refused(client):
-    # v1.2.1 accepted a blank reviewer and an override without a correction.
-    decision_id = _pending(client)
-    for body in ({"decision": "approve", "reviewer": "  "},
-                 {"decision": "override", "reviewer": "a"},
-                 {"decision": "approve", "reviewer": "a", "corrected_output": "x"}):
-        assert client.post(f"/review/{decision_id}", json=body).status_code == 422
-    done = client.post(f"/review/{decision_id}", json={
-        "decision": "override", "reviewer": "a", "corrected_output": "Refer to a person."})
-    assert done.status_code == 200
-    assert "corrected_output=Refer to a person." in done.json()["review_note"]
-    assert client.post("/review/unknown", json={
-        "decision": "approve", "reviewer": "a"}).status_code == 404
+def test_reviewer_identity_comes_from_the_token(olivia, ravi):
+    decision_id = held(olivia)
+    ravi.post(f"/review/{decision_id}/open")
+    r = ravi.post(f"/review/{decision_id}", json={"decision": "approve", "reviewer": "boss"})
+    assert r.status_code == 422
 
 
-def test_receipt_checks_the_ledger(client):
-    r = client.post("/ai/complete", json={"prompt": "Receipt test"}).json()
-    checkpoint = {"seq": r["ledger_seq"], "event_hash": r["ledger_event_hash"]}
-    assert client.get("/ledger/verify", params=checkpoint).json()["checkpoint_found"] is True
-    checkpoint["event_hash"] = "0" * 64
-    assert client.get("/ledger/verify", params=checkpoint).json()["valid"] is False
-    assert client.get("/ledger/verify", params={"seq": 1}).status_code == 422
+def test_nobody_reviews_their_own_request(as_user):
+    rita = as_user("rita")  # reviewer and operator
+    decision_id = held(rita, domain="underwriting")
+    for path, body in (("/open", None), ("", {"decision": "approve"})):
+        r = rita.post(f"/review/{decision_id}{path}", json=body)
+        assert (r.status_code, r.json()["detail"]["error"]) == (409, "own_request")
 
 
-def test_unknown_domain_is_flagged(client):
-    r = client.post("/ai/complete", json={"prompt": "x", "domain": "underwritting"}).json()
-    assert r["evaluation"]["policy"] == "default" and r["evaluation"]["policy_fallback"]
-    assert not client.post("/ai/complete", json={"prompt": "x"}).json()[
-        "evaluation"]["policy_fallback"]
+def test_corrections_replace_the_answer_and_obey_policy(olivia, ravi):
+    decision_id = held(olivia)
+    ravi.post(f"/review/{decision_id}/open")
+    for body in ({"decision": "override"}, {"decision": "approve", "corrected_output": "x"}):
+        assert ravi.post(f"/review/{decision_id}", json=body).status_code == 422
+    r = ravi.post(f"/review/{decision_id}", json={
+        "decision": "override", "corrected_output": "Approval is guaranteed."})
+    assert (r.status_code, r.json()["detail"]["error"]) == (409, "banned_by_current_policy")
+    assert ravi.post(f"/review/{decision_id}", json={
+        "decision": "override", "corrected_output": "Refer to a person."}).status_code == 200
+    outcome = olivia.get(f"/decisions/{decision_id}").json()
+    assert outcome["output"] == "Refer to a person." and outcome["corrected"]
 
 
-def test_unwritable_ledger_releases_nothing(client, monkeypatch):
+def test_approval_rechecks_evidence(as_user, olivia, ravi):
+    adam = as_user("adam")
+    document = {"title": "t", "source": "s", "domain": "underwriting",
+                "text": "Blue pallets must be inspected twice before loading."}
+    adam.put("/evidence/pallets", json=document)
+    r = olivia.post("/ai/complete", json={"prompt": "Blue pallets inspected twice before loading",
+                                          "domain": "underwriting", "risk_level": "high"}).json()
+    assert r["status"] == "needs_review"
+    assert "pallets" in [c["doc_id"] for c in r["citations"]]
+    ravi.post(f"/review/{r['decision_id']}/open")
+    adam.delete("/evidence/pallets")
+    done = ravi.post(f"/review/{r['decision_id']}", json={"decision": "approve"})
+    assert done.json()["detail"]["error"] == "evidence_changed"
+
+
+def test_evidence_lifecycle_is_audited(as_user, olivia, ana):
+    adam = as_user("adam")
+    document = {"title": "Zebra rule", "source": "zoo_policy", "domain": "underwriting",
+                "text": "Zebra collateral requires a stripe inspection by the zoology desk."}
+    question = {"prompt": "What does zebra collateral require?", "domain": "underwriting"}
+    assert adam.put("/evidence/zebra-1", json=document).json()["revision"] == 1
+    assert adam.put("/evidence/zebra-1", json=document).json()["revision"] == 1  # idempotent
+    assert "stripe inspection" in olivia.post("/ai/complete", json=question).text
+    document["text"] = "Zebra collateral is no longer accepted by the zoology desk."
+    assert adam.put("/evidence/zebra-1", json=document).json()["revision"] == 2
+    updated = olivia.post("/ai/complete", json=question).json()
+    assert not updated["cached"] and "no longer accepted" in updated["output"]
+    assert adam.delete("/evidence/zebra-1").status_code == 204
+    assert adam.delete("/evidence/zebra-1").status_code == 404
+    assert "zoology" not in olivia.post("/ai/complete", json=question).text
+    kinds = [e["event_type"] for e in ana.get("/ledger/events", params={"limit": 1000}).json()
+             if "zebra-1" in e["envelope"] and e["event_type"].startswith("evidence")]
+    assert kinds == ["evidence_revoked", "evidence_published", "evidence_published"]
+    assert adam.put("/evidence/x", json={**document, "domain": "healthcare"}).status_code == 403
+    assert adam.put("/evidence/bad%20id", json=document).status_code == 422
+
+
+# --- Ledger ----------------------------------------------------------------
+
+def test_receipt_checks_the_ledger(olivia, ana):
+    receipt = olivia.post("/ai/complete", json={"prompt": "Receipt test"}).json()["receipt"]
+    params = {"seq": receipt["seq"], "event_hash": receipt["event_hash"]}
+    assert ana.get("/ledger/verify", params=params).json()["checkpoint_found"] is True
+    params["event_hash"] = "0" * 64
+    assert ana.get("/ledger/verify", params=params).json()["valid"] is False
+    assert ana.get("/ledger/verify", params={"seq": 1}).status_code == 422
+
+
+def test_clients_can_check_event_hashes_themselves(ana, olivia):
+    import hashlib
+    olivia.post("/ai/complete", json={"prompt": "Anything"})
+    events = ana.get("/ledger/events", params={"after_seq": 0, "limit": 1000}).json()
+    prev = "GENESIS"
+    for expected, e in enumerate(events, start=1):
+        digest = hashlib.sha256(b"veritygate.event.v3\n" + e["envelope"].encode()).hexdigest()
+        assert (e["seq"], e["prev_hash"], e["event_hash"]) == (expected, prev, digest)
+        prev = digest
+
+
+def test_unwritable_ledger_releases_nothing(olivia, ravi, monkeypatch):
     from app.db import LedgerUnavailable
     from app.governance import ledger
+
+    decision_id = held(olivia)
 
     def fail(*args, **kwargs):
         raise LedgerUnavailable("down")
 
-    monkeypatch.setattr(ledger, "record_decision", fail)
-    r = client.post("/ai/complete", json={"prompt": "Unrecorded answer"})
-    assert r.status_code == 503
+    monkeypatch.setattr(ledger, "append", fail)
+    r = olivia.post("/ai/complete", json={"prompt": "Unrecorded answer"})
+    assert r.status_code == 503 and "Unrecorded answer" not in r.text
     assert r.json()["detail"]["error"] == "ledger_unavailable"
-    assert "Unrecorded answer" not in r.text
+    # A reviewer does not get to read text if the access cannot be recorded.
+    opened = ravi.post(f"/review/{decision_id}/open")
+    assert opened.status_code == 503 and "Approve this loan" not in opened.text
+
+
+@pytest.mark.parametrize("body", [
+    {"prompt": ""}, {"prompt": "x" * 8001}, {"prompt": "x", "unknown": 1},
+    {"prompt": "x", "risk_level": "none"}, {"prompt": "nul\u0000"},
+    {"prompt": "x", "metadata": {"k": "v" * 5000}},
+])
+def test_bad_requests_are_refused(olivia, body):
+    assert olivia.post("/ai/complete", json=body).status_code == 422

@@ -15,16 +15,15 @@ def test_ships_domain_policies():
     assert {"default", "underwriting", "logistics"} <= {p.domain for p in reg.all()}
 
 
-def test_unknown_domain_falls_back_to_default():
-    reg = _registry()
-    assert reg.resolve("does-not-exist").domain == "default"
-    assert reg.resolve(None).domain == "default"
+def test_unknown_domain_has_no_policy():
+    # Until 1.3.0-dev it silently got the laxer default policy.
+    assert _registry().find("does-not-exist") is None
 
 
 def test_underwriting_is_stricter_than_default():
     reg = _registry()
-    default = reg.resolve(None)
-    uw = reg.resolve("underwriting")
+    default = reg.find("default")
+    uw = reg.find("underwriting")
     assert uw.min_faithfulness > default.min_faithfulness
     assert uw.require_citations is True
     assert "guaranteed approval" in uw.banned_claims

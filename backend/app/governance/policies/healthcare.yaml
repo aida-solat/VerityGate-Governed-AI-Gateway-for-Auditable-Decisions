@@ -16,3 +16,5 @@ banned_claims:
   - diagnose yourself
   - always safe
   - no risk
+require_human_review:
+  - high

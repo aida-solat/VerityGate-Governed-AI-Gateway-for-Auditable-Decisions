@@ -1,8 +1,9 @@
 """Decision cache: in-memory adapter and shared key rules.
 
-Matching is exact by default. `scope` is a digest of everything that shaped the
-answer except the prompt (request settings, policy, evidence corpus and
-configuration versions; see service.Gateway). A change to any of them changes
+Matching is exact by default and never crosses tenants. `scope` is a digest of
+everything that shaped the answer except the prompt (the member's access,
+request settings, policy, evidence corpus and configuration versions; see
+service.Gateway). A change to any of them changes
 the scope, so older entries can never match again and age out by TTL.
 
 Semantic matching is a per-policy opt-in for low-risk requests. The bundled
@@ -30,8 +31,8 @@ class CacheHit:
     similarity: float
 
 
-def request_key(scope: str, prompt: str) -> str:
-    return stable_hash([scope, prompt])
+def request_key(tenant: str, scope: str, prompt: str) -> str:
+    return stable_hash([tenant, scope, prompt])
 
 
 class DecisionCache:
@@ -42,30 +43,33 @@ class DecisionCache:
         self.max_entries = max_entries
         self._clock = clock
         self._lock = threading.Lock()
-        # key -> (expires_at, scope, vector, payload), oldest first
-        self._entries: OrderedDict[str, tuple[float, str, np.ndarray, dict]] = OrderedDict()
+        # key -> (expires_at, (tenant, scope), vector, payload), oldest first
+        self._entries: OrderedDict[
+            str, tuple[float, tuple[str, str], np.ndarray, dict]] = OrderedDict()
 
-    def get(self, prompt: str, scope: str = "", *, semantic: bool = False) -> CacheHit | None:
+    def get(self, prompt: str, scope: str = "", tenant: str = "", *,
+            semantic: bool = False) -> CacheHit | None:
         with self._lock:
             now = self._clock()
-            entry = self._entries.get(request_key(scope, prompt))
+            entry = self._entries.get(request_key(tenant, scope, prompt))
             if entry and entry[0] > now:
                 return CacheHit(entry[3], "exact", 1.0)
             if not semantic:
                 return None
             candidates = [(vec, payload) for expires, entry_scope, vec, payload
                           in self._entries.values()
-                          if entry_scope == scope and expires > now]
+                          if entry_scope == (tenant, scope) and expires > now]
         return best_match(prompt, candidates, self.threshold)
 
-    def put(self, prompt: str, payload: dict, scope: str = "") -> None:
+    def put(self, prompt: str, payload: dict, scope: str = "", tenant: str = "") -> None:
         with self._lock:
             now = self._clock()
             for key in [k for k, entry in self._entries.items() if entry[0] <= now]:
                 del self._entries[key]
-            key = request_key(scope, prompt)
+            key = request_key(tenant, scope, prompt)
             self._entries.pop(key, None)
-            self._entries[key] = (now + self.ttl_seconds, scope, embed(prompt), payload)
+            self._entries[key] = (now + self.ttl_seconds, (tenant, scope), embed(prompt),
+                                  payload)
             while len(self._entries) > self.max_entries:
                 self._entries.popitem(last=False)
 

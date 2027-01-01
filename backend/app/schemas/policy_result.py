@@ -3,6 +3,7 @@ from typing import Annotated, Optional
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, computed_field
 
 from ..core.hashing import stable_hash
+from .enums import RiskLevel
 
 Score = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
 Phrase = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -26,11 +27,15 @@ class DomainPolicy(BaseModel):
     require_citations: bool = False
     # Empty means "use the evaluator's baseline list", not "ban nothing".
     banned_claims: list[Phrase] = Field(default_factory=list)
+    # Requests in this domain are treated as at least this risky.
+    min_risk_level: RiskLevel = RiskLevel.low
+    # At these risk levels a person decides, even if every check passes.
+    require_human_review: list[RiskLevel] = Field(default_factory=list)
     # Live providers allowed to receive this domain's prompts. None = any
     # configured provider. Applies to routing, forced selection and failover.
     approved_providers: Optional[list[Phrase]] = None
     # Similar-but-not-identical prompts may share a cached answer. Honoured for
-    # low-risk requests only; every other request needs an exact match.
+    # low-risk requests in the demo profile only. Everything else is exact.
     semantic_cache: bool = False
 
     @computed_field  # type: ignore[prop-decorator]

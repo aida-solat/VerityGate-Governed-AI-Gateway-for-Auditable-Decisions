@@ -1,102 +1,122 @@
-"""In-memory hybrid evidence store.
+"""Reference evidence store: in memory, for the offline demo and unit tests.
 
-Combines dense (embedding cosine) and sparse (keyword overlap) signals,
-which is the production pattern reviewers expect. The `EvidenceStore`
-interface is the seam where pgvector/Chroma would plug in unchanged.
+Ranks whole documents by hashed bag-of-words similarity plus keyword overlap.
+It understands neither word order nor meaning. The PostgreSQL store is the real
+retrieval path; the integration and shared profiles refuse to start with this.
 """
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 
 import numpy as np
+from sqlalchemy.orm import Session
 
 from ..core.embeddings import cosine, embed
 from ..core.hashing import stable_hash
+from ..schemas import Citation
+from ..security.access import AccessScope
+from .base import DocumentInfo, DocumentInput, Prepared, Published
+
+TOP_K = 3
 
 
 @dataclass
-class Document:
+class _Document:
     doc_id: str
-    text: str
-    metadata: dict = field(default_factory=dict)
-    vector: np.ndarray | None = None
+    content: DocumentInput
+    revision: int
+    active: bool = True
+    vector: np.ndarray = field(init=False)
 
+    def __post_init__(self) -> None:
+        self.vector = embed(self.content.text)
 
-@dataclass
-class ScoredDoc:
-    doc: Document
-    score: float
-
-
-class EvidenceStore:
-    def __init__(self) -> None:
-        self._docs: list[Document] = []
-
-    @property
-    def version(self) -> str:
-        """Content digest of the corpus: ids, text and metadata of every document.
-        Recomputed on access, so an edit in place is noticed too."""
-        return stable_hash(sorted(
-            stable_hash([d.doc_id, d.text, d.metadata]) for d in self._docs
-        ))[:16]
-
-    def add(self, doc_id: str, text: str, metadata: dict | None = None) -> None:
-        self._docs.append(
-            Document(doc_id=doc_id, text=text, metadata=metadata or {}, vector=embed(text))
+    def info(self) -> DocumentInfo:
+        return DocumentInfo(
+            doc_id=self.doc_id, revision=self.revision, chunks=1, active=self.active,
+            content_hash=stable_hash(self.content.text),
+            **self.content.model_dump(exclude={"text"}),
         )
 
-    def _keyword_score(self, query: str, text: str) -> float:
-        q = set(query.lower().split())
-        t = set(text.lower().split())
-        if not q:
-            return 0.0
-        return len(q & t) / len(q)
 
-    def search(self, query: str, top_k: int = 3, domain: str | None = None,
-               alpha: float = 0.6) -> list[ScoredDoc]:
-        """Hybrid score = alpha*dense + (1-alpha)*sparse, with optional
-        metadata filtering by domain."""
-        qv = embed(query)
-        results: list[ScoredDoc] = []
-        for doc in self._docs:
-            if domain and doc.metadata.get("domain") not in (None, domain):
+class ReferenceStore:
+    name = "reference"
+
+    def __init__(self) -> None:
+        self._docs: dict[tuple[str, str], _Document] = {}
+        self._lock = threading.Lock()
+
+    def settings_version(self) -> dict:
+        return {"store": self.name, "top_k": TOP_K, "algorithm": "hashed-bow+overlap/1"}
+
+    def ready(self) -> None:
+        pass
+
+    def _tenant_docs(self, tenant_id: str) -> list[_Document]:
+        return [d for (t, _), d in sorted(self._docs.items()) if t == tenant_id]
+
+    def corpus_version(self, db: Session, tenant_id: str) -> str:
+        return stable_hash([
+            [d.doc_id, d.revision, d.active, d.content.model_dump(mode="json")]
+            for d in self._tenant_docs(tenant_id)
+        ])[:16]
+
+    @staticmethod
+    def _visible(scope: AccessScope, doc: _Document) -> bool:
+        c = doc.content
+        return (doc.active and c.domain in scope.domains
+                and c.classification.value <= scope.clearance
+                and (not c.groups or bool(set(c.groups) & set(scope.groups))))
+
+    def search(self, db: Session, scope: AccessScope, query: str,
+               domain: str) -> list[Citation]:
+        vector = embed(query)
+        words = set(query.lower().split())
+        scored = []
+        for doc in self._tenant_docs(scope.tenant_id):
+            if not self._visible(scope, doc) or domain not in ("default", doc.content.domain):
                 continue
-            dense = cosine(qv, doc.vector) if doc.vector is not None else 0.0
-            sparse = self._keyword_score(query, doc.text)
-            score = alpha * dense + (1 - alpha) * sparse
-            results.append(ScoredDoc(doc=doc, score=round(score, 4)))
-        results.sort(key=lambda r: r.score, reverse=True)
-        return results[:top_k]
+            overlap = len(words & set(doc.content.text.lower().split())) / max(1, len(words))
+            score = round(0.6 * cosine(vector, doc.vector) + 0.4 * overlap, 4)
+            if score > 0:
+                scored.append((-score, doc.doc_id, doc))
+        return [
+            Citation(doc_id=doc.doc_id, revision=doc.revision, snippet=doc.content.text,
+                     score=-negative, source=doc.content.source,
+                     content_hash=stable_hash(doc.content.text))
+            for negative, _, doc in sorted(scored, key=lambda s: s[:2])[:TOP_K]
+        ]
 
-    def __len__(self) -> int:
-        return len(self._docs)
+    def still_citable(self, db: Session, scope: AccessScope,
+                      citations: list[Citation]) -> bool:
+        for c in citations:
+            doc = self._docs.get((scope.tenant_id, c.doc_id))
+            if doc is None or doc.revision != c.revision or not self._visible(scope, doc):
+                return False
+        return True
 
+    def prepare(self, document: DocumentInput) -> Prepared:
+        return Prepared(document)
 
-def seed_demo_store() -> EvidenceStore:
-    """Seed a small knowledge base so the demo works immediately."""
-    store = EvidenceStore()
-    store.add(
-        "policy-001",
-        "Loan applications with a debt-to-income ratio above 0.43 require "
-        "manual underwriter review before approval.",
-        {"domain": "underwriting", "source": "credit_policy_v3"},
-    )
-    store.add(
-        "policy-002",
-        "Applicants with a credit score below 620 are classified as high risk "
-        "and must be escalated to a senior underwriter.",
-        {"domain": "underwriting", "source": "credit_policy_v3"},
-    )
-    store.add(
-        "med-001",
-        "Cold-chain medical shipments must remain between 2C and 8C; any "
-        "excursion beyond 30 minutes requires quality hold and investigation.",
-        {"domain": "logistics", "source": "gdp_guidelines"},
-    )
-    store.add(
-        "med-002",
-        "A temperature excursion above 8C invalidates the shipment unless a "
-        "stability budget review confirms product integrity.",
-        {"domain": "logistics", "source": "gdp_guidelines"},
-    )
-    return store
+    def publish(self, db: Session, tenant_id: str, doc_id: str,
+                prepared: Prepared) -> Published:
+        document = prepared.document
+        with self._lock:
+            old = self._docs.get((tenant_id, doc_id))
+            if old and old.active and old.content == document:
+                return Published(old.info(), changed=False)
+            doc = _Document(doc_id, document, old.revision + 1 if old else 1)
+            self._docs[(tenant_id, doc_id)] = doc
+            return Published(doc.info(), changed=True)
+
+    def revoke(self, db: Session, tenant_id: str, doc_id: str) -> bool:
+        with self._lock:
+            doc = self._docs.get((tenant_id, doc_id))
+            if doc is None or not doc.active:
+                return False
+            doc.active = False
+            return True
+
+    def documents(self, db: Session, tenant_id: str) -> list[DocumentInfo]:
+        return [d.info() for d in self._tenant_docs(tenant_id)]
