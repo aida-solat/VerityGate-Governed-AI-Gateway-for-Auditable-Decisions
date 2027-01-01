@@ -2,10 +2,10 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ..governance import ledger
+from ..governance import checkpoints, ledger
 from ..schemas import GateStatus, LedgerEntry, LedgerEventView
 from ..security.access import Permission
-from .deps import RequestContext, authorize
+from .deps import RequestContext, authorize, settings
 
 router = APIRouter(prefix="/ledger", tags=["ledger"])
 auditor = authorize(Permission.ledger)
@@ -37,6 +37,18 @@ def verify(
     if (seq is None) != (event_hash is None):
         raise HTTPException(status_code=422, detail="seq and event_hash go together")
     return ledger.verify_chain(ctx.db, (seq, event_hash) if seq and event_hash else None)
+
+
+@router.get("/anchoring")
+def anchoring(ctx: RequestContext = Depends(auditor)) -> dict:
+    """How much of this ledger is covered by a signed external checkpoint.
+
+    Informational: an auditor should run the external verifier, which does not
+    rely on this API being honest."""
+    state = checkpoints.anchoring(ctx.db, settings.checkpoint_dir)
+    return {"status": state.status, "detail": state.detail, "events": state.events,
+            "anchored_through": state.anchored_through,
+            "unanchored_tail": state.unanchored_tail}
 
 
 @router.get("/events", response_model=list[LedgerEventView])

@@ -130,6 +130,7 @@ ROUTES = {
     ("GET", "/ledger"): Permission.ledger,
     ("GET", "/ledger/verify"): Permission.ledger,
     ("GET", "/ledger/events"): Permission.ledger,
+    ("GET", "/ledger/anchoring"): Permission.ledger,
     ("GET", "/ledger/{decision_id}"): Permission.ledger,
     ("GET", "/ledger/{decision_id}/events"): Permission.ledger,
     ("GET", "/policies"): Permission.policies,

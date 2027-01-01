@@ -100,6 +100,13 @@ class Settings(BaseSettings):
     # How long an append waits for the ledger writer lock before failing closed.
     ledger_lock_timeout_seconds: float = Field(15.0, gt=0, le=120, allow_inf_nan=False)
 
+    # Directory where the external signer publishes checkpoints and trust.json.
+    # The API needs read access only, and must never hold the signing key.
+    checkpoint_dir: str = ""
+    # Above 0: refuse completions once an event has waited this long for a
+    # checkpoint, or if the newest checkpoint does not match the ledger.
+    checkpoint_max_age_seconds: int = Field(0, ge=0)
+
     # OpenTelemetry
     otel_enabled: bool = False
     otel_exporter_endpoint: str = "http://localhost:4317"
@@ -164,6 +171,8 @@ class Settings(BaseSettings):
                 problems.append("REDIS_URL is required for limits shared by all replicas")
             if self.metrics_token and len(self.metrics_token) < 24:
                 problems.append("METRICS_TOKEN must have at least 24 characters")
+        if self.checkpoint_max_age_seconds and not self.checkpoint_dir:
+            problems.append("CHECKPOINT_MAX_AGE_SECONDS requires CHECKPOINT_DIR")
         if problems:
             raise ValueError("unsafe or incomplete configuration: " + "; ".join(problems))
         return self

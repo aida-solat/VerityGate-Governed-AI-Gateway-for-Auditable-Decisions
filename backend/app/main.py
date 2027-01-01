@@ -11,6 +11,7 @@ from . import __version__, demo_data, migrate
 from .api import admin, complete, ledger, policies, review, session
 from .api.deps import demo_issuer, settings, store
 from .db import LedgerUnavailable, SessionLocal, engine
+from .governance.checkpoints import CheckpointStale
 from .governance.ledger import ReleaseBlocked
 from .providers.errors import ProviderSelectionError
 from .rag.base import RetrievalUnavailable
@@ -106,6 +107,13 @@ async def release_blocked(_: Request, exc: ReleaseBlocked) -> JSONResponse:
 @app.exception_handler(RetrievalUnavailable)
 async def retrieval_unavailable(_: Request, exc: RetrievalUnavailable) -> JSONResponse:
     return _error(503, "retrieval_unavailable", "Evidence cannot be searched right now.")
+
+
+@app.exception_handler(CheckpointStale)
+async def checkpoint_stale(_: Request, exc: CheckpointStale) -> JSONResponse:
+    logger.error("completions stopped: %s", exc)
+    return _error(503, "checkpoint_stale",
+                  "The ledger has not been anchored as required, so nothing is released.")
 
 
 @app.exception_handler(LedgerUnavailable)

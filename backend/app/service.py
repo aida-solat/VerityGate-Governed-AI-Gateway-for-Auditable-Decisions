@@ -20,7 +20,7 @@ from .config import Settings
 from .core.hashing import stable_hash
 from .evaluation import judge as llm_judge
 from .evaluation import pipeline as evaluation
-from .governance import ledger
+from .governance import checkpoints, ledger
 from .governance.policy import PolicyRegistry
 from .governance.risk import decide_gate
 from .observability import (
@@ -132,6 +132,8 @@ class Gateway:
         plan = self.router.plan(risk, req.provider, approved)
         REQUESTS.labels(provider=plan[0].profile.name, risk_level=risk.value).inc()
 
+        if self.settings.checkpoint_max_age_seconds:
+            await run_in_threadpool(self._require_fresh_checkpoint, db)
         corpus_version = await run_in_threadpool(
             self._corpus_version, db, principal.tenant_id)
         config_version = self.config_version
@@ -239,6 +241,13 @@ class Gateway:
                 self.cache.put, req.prompt, response.model_dump(mode="json"), scope,
                 principal.tenant_id)
         return response
+
+    def _require_fresh_checkpoint(self, db: Session) -> None:
+        try:
+            checkpoints.require_fresh(db, self.settings.checkpoint_dir,
+                                      self.settings.checkpoint_max_age_seconds)
+        finally:
+            db.rollback()
 
     def _corpus_version(self, db: Session, tenant_id: str) -> str:
         try:
