@@ -6,29 +6,52 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Correctness and audit hardening of v1.2.1. Both components report `1.3.0-dev`.
+Work toward 1.3. Both components report `1.3.0-dev`. **The API changes incompatibly.**
 
-### Upgrade notes
+### Breaking
 
-- **Provider mode is explicit.** The API refuses to start if a provider key is set without
-  `PROVIDER_MODE`, if `live` has no key, or if `ENVIRONMENT=production` runs in mock mode.
-- **Existing ledgers open unchanged.** Startup adds one table, `ledger_events`. The first append
-  writes an anchor event with a digest over the existing rows. No existing row is rewritten, except
-  that reviewing a pending record updates its review columns, as before.
-- Back up the database first, and stop every v1.2.1 process that uses it. A row written by an old
-  process after the upgrade is reported as `decision has no ledger event`.
+- Every route needs a token, a membership and a permission. There is no anonymous access.
+  See [the changes from v1.2.1](docs/API.md#changes-from-v121).
+- Ledgers belong to tenants. Older ledgers are kept unchanged as a read-only archive, checked with
+  `python -m app.admin verify-legacy`. They are not assigned to a tenant.
+- Outside the demo profile, run `python -m app.migrate` as the schema owner before starting the API.
+- Unsafe or ambiguous settings stop startup, for example a provider key without `PROVIDER_MODE`.
 - Policy files with unknown keys, thresholds outside 0..1 or duplicate domains stop startup.
-- An unknown forced provider returns 422. `override` requires `corrected_output`, and a blank
-  reviewer is refused.
-- Provider errors return structured 502, 503 or 504 responses instead of 500.
+- An unknown domain is refused. It used to get the default policy.
+- A missing required citation sends an answer to review at every risk level. At low risk it used to
+  be released with a warning.
+- The bundled underwriting, healthcare and anti-money-laundering policies require a person at high risk.
+- Compose uses other ports, because the old ones often collided.
+
+### Added
+
+- Identity from signed tokens, roles, and tenants isolated in code and by PostgreSQL row-level security.
+- Persistent hybrid retrieval with pgvector, local embedding and reranking models, document
+  revisions, and clearance and group access. Measured on a frozen dataset.
+- Reviewers see the withheld answer and can correct it. Opening it is recorded.
+- Requesters can fetch the outcome of their own decisions after a review.
+- Externally signed ledger checkpoints, with a separate verifier.
+- Circuit breaker, tenant rates and quotas, bounded concurrency, body limits, idempotency keys.
+- Costs of judge calls, a count of calls with unknown cost, and time per stage.
+- Erasing the raw text of a decision without breaking the ledger.
+- Self-checking demo, smoke test, load test, failure drill and retrieval evaluation.
+- A dashboard per role, which keeps tokens on its server side.
+
+### Changed
+
+- Cache matching is exact, per tenant and per access rights.
+- Retries, timeouts and failover share one request deadline.
+- Next.js 15.5, React 19, FastAPI 0.170 and OpenTelemetry 1.46, because the previous versions had
+  known vulnerabilities.
 
 ### Fixed
+
+Defects of v1.2.1:
 
 - Low-risk, `cost` and `latency` routing sent live traffic to the mock provider even when a real
   provider was configured. An unknown forced provider or strategy was silently replaced.
 - Prompts with different meanings shared cached answers: "approve Alice, reject Bob" matched
-  "approve Bob, reject Alice". Cached answers also survived changes to the evidence and ignored
-  request metadata.
+  "approve Bob, reject Alice". Cached answers also survived changes to the evidence.
 - A judge verdict of `NaN`, `Infinity` or anything above 1 became a perfect score. A `NaN` policy
   threshold disabled its check, and a misspelled policy key was ignored.
 - Banned phrases were missed when split by a line break or a double space.
@@ -37,24 +60,8 @@ Correctness and audit hardening of v1.2.1. Both components report `1.3.0-dev`.
 - Ledger verification did not notice edits to scores, evidence, provider, timestamps or reviews.
 - Provider calls could wait 10 minutes per attempt, with hidden SDK retries. A failure returned a
   bare 500 and left no audit record.
-- The default Anthropic model had been retired. Cost estimates used per-million prices per thousand
-  tokens, about 1000 times too high.
+- The default Anthropic model had been retired. Cost estimates were about 1000 times too high.
 - Cloud templates ran the mock provider in production without saying so.
-
-### Added
-
-- Append-only ledger events with policy, evidence, evaluation, provider and cache provenance.
-  Reviews and provider failures are their own events. New endpoints: `GET /ledger/events` and
-  `GET /ledger/{decision_id}/events`.
-- Ledger receipts on each completion, and `GET /ledger/verify?seq=&event_hash=` to check one.
-- Cache expiry, a size limit, version-based invalidation and a check against the source decision.
-- Bounded timeouts, retries and a deadline. Opt-in failover limited by `approved_providers`.
-- `scripts/demo.py`, an offline demo that checks its own outcomes. CI runs it, and runs the ledger
-  and cache tests on PostgreSQL and Redis.
-
-### Changed
-
-- Cache matching is exact. Semantic matching is a per-policy opt-in for low-risk requests.
 
 ## [1.2.1] - 2026-12-30
 

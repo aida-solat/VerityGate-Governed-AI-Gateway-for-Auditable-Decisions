@@ -105,6 +105,12 @@ def upgrade() -> None:
     role = rls.runtime_role()
     schema = op.get_bind().execute(sa.text("SELECT quote_ident(current_schema())")).scalar()
     op.execute(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
+    # PostgreSQL only warns when a grant has no effect.
+    if not op.get_bind().execute(
+        sa.text("SELECT has_schema_privilege(:r, current_schema(), 'USAGE')"), {"r": role}
+    ).scalar():
+        raise RuntimeError(f"role {role} may not use schema {schema}; as a superuser run: "
+                           f"GRANT USAGE ON SCHEMA {schema} TO {role}")
     op.execute(f"GRANT SELECT ON alembic_version TO {role}")
     # Membership is read before a tenant is chosen, so a member may also see
     # their own rows, and the tenants those rows name.

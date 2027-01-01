@@ -365,3 +365,49 @@ def test_review_flow_as_the_runtime_role(pg):
         assert entry.status.value == "rejected" and ledger.verify_chain(db)["valid"]
     with pg.session(BOREALIS, "omar") as db:
         assert ledger.get_entry(db, "d1").status.value == "needs_review"  # same ID, other tenant
+
+
+def test_operator_tooling_works_without_a_superuser(empty_postgres, monkeypatch, tmp_path, capsys):
+    """Managed databases give the schema owner no superuser rights."""
+    from sqlalchemy import make_url
+
+    from app import admin
+    from app.config import get_settings
+
+    superuser = make_engine(empty_postgres[0])
+    with superuser.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(778)"))
+        if not conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname='vg_test_owner'")).scalar():
+            conn.execute(text("CREATE ROLE vg_test_owner LOGIN PASSWORD 'test-only-password' "
+                              "NOSUPERUSER NOBYPASSRLS"))
+        conn.execute(text("GRANT ALL ON SCHEMA public TO vg_test_owner"))
+        conn.execute(text("CREATE EXTENSION vector"))
+    url = make_url(empty_postgres[0]).set(username="vg_test_owner", password="test-only-password") \
+        .render_as_string(hide_password=False)
+    owner = make_engine(url)
+    with pytest.raises(RuntimeError, match="GRANT USAGE ON SCHEMA"):
+        migrate.upgrade(owner)
+    with superuser.begin() as conn:
+        conn.execute(text("GRANT USAGE ON SCHEMA public TO vg_test_app"))
+    migrate.upgrade(owner)
+    settings = get_settings().model_copy(update={"database_url": url, "auth_issuer": ISSUER})
+    monkeypatch.setattr(admin, "get_settings", lambda: settings)
+    config = tmp_path / "tenant.json"
+    config.write_text('{"domains": {"underwriting": {"min_risk": "medium"}}}')
+    assert admin.main(["tenant", "Example", "--id", "example", "--config", str(config)]) == 0
+    assert admin.main(["member", "example", "boss", "--roles", "admin", "operator"]) == 0
+
+    made = LedgerDb(empty_postgres[1], url)
+    boss = made.principal("boss", "example")
+    with made.session("example", "boss") as db:
+        record(db, boss, 1)
+        assert ledger.verify_chain(db)["events"] == 4  # genesis, tenant, member, decision
+    assert admin.main(["redact", "example", "d1", "--reason", "test"]) == 0
+    assert admin.main(["verify", "example"]) == 0
+    assert '"valid": true' in capsys.readouterr().out
+    # Even the owner sees nothing without naming a tenant.
+    with owner.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM tenant_events")).scalar() == 0
+    migrate.check_runtime_security(made.engine)
+    for engine in (owner, superuser, made.engine, made.owner):
+        engine.dispose()

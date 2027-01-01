@@ -1,94 +1,81 @@
 # Three-minute VerityGate demo
 
-Use the [local dashboard](http://127.0.0.1:3009/) and the fictional underwriting example. Keep the [API docs](http://127.0.0.1:8009/docs) in a second tab for follow-up questions.
-
-## Terminal version
-
-This runs every scenario offline against a new database under `.demo/`, and exits with an error if any outcome differs from the description. It needs no running services.
+## Before you start
 
 ```bash
-micromamba run -n veritygate python scripts/demo.py
+python3 scripts/fetch_models.py
+docker compose up -d --build --wait
+python3 scripts/smoke.py http://127.0.0.1:3010
+.venv/bin/python scripts/publish_checkpoint.py --api http://127.0.0.1:8010
 ```
 
-It shows a grounded answer allowed, a high-risk request sent to review and resolved, a banned phrase rejected, a cache hit with its own event, a provider outage, and ledger verification, including an edit to a copy of the ledger being detected.
+Open http://127.0.0.1:3010. The header should say **integration profile**, **mock provider** and **hybrid retrieval** once you sign in.
 
-## Dashboard on a separate database
+To start over with empty ledgers, run `docker compose down -v` and move the `.checkpoints` directory away. This deletes the demo database.
 
-To leave `backend/veritygate.db` untouched, serve the API from a demo database on port 8019 and point a dashboard at it. Run each block from the repository root in its own terminal.
+## Walkthrough
+
+**0:00 · The problem.**
+
+> An underwriter asks an AI assistant about an applicant. Someone has to answer three questions afterward: what was it based on, who let it through, and has the record been changed? VerityGate is built around those questions. The data and the model are mocked. The retrieval, access control and ledger are real.
+
+**0:20 · A supported answer.** Sign in as **olivia**. Run the prefilled question at **low** risk.
+
+Point to **allowed**, `policy-002` with its revision, how it was found, and the receipt.
+
+> She sees the passage behind the answer, and whether keywords or meaning found it. The receipt identifies the ledger entry.
+
+**0:50 · High risk goes to a person.** Set risk to **high** and run it again.
+
+> Every check passed. It is withheld anyway, because this company's policy requires a person here.
+
+**1:10 · The review.** **Switch person**, **ravi**, **Open**. Show the answer and evidence, then **Approve**.
+
+> Opening it is recorded before he sees it. He cannot approve without opening, approve his own request, or release a banned phrase.
+
+**1:40 · Another company.** **Switch person**, **omar**, run the prefilled question.
+
+> Same question, and a document with the same ID. Borealis has its own rule: 580 instead of 620. PostgreSQL itself refuses to hand over the other company's rows.
+
+**2:05 · The record.** **Switch person**, **ana**. Expand the newest high-risk decision.
+
+> The original result is still "needs review", next to ravi's approval. She sees who and why, and not the text.
+
+**2:30 · The limit.** Point to **Signed checkpoint**.
+
+> A hash chain shows edits. Someone with full database access could rebuild all of it. So a separate program signs checkpoints with a key this system does not have. Anything after the last checkpoint is not covered yet, and the tile says how much that is.
+
+## In a terminal
+
+These need no running services. Both create a new database and check every outcome.
 
 ```bash
-micromamba run -n veritygate python scripts/demo.py serve
+.venv/bin/python scripts/demo.py --quick     # offline, about a minute to talk through
+.venv/bin/python scripts/demo.py             # offline, all scenarios
+.venv/bin/python scripts/demo.py --postgres postgresql+psycopg://veritygate_owner:local-owner-only@127.0.0.1:5442/postgres
+```
+
+The last one uses the PostgreSQL of the Compose stack, in a database of its own. It adds retrieval by meaning. All of them also show what the dashboard cannot: a provider outage, failover, and a ledger that was rebuilt so well that only the checkpoint notices.
+
+## The dashboard without Docker
+
+```bash
+.venv/bin/python scripts/demo.py serve
 ```
 
 ```bash
-cd frontend && BACKEND_URL=http://127.0.0.1:8019 pnpm dev --hostname 127.0.0.1
+cd frontend && pnpm install && DEMO_LOGIN=true BACKEND_URL=http://127.0.0.1:8019 pnpm dev --hostname 127.0.0.1 -p 3019
 ```
 
-Stop any other dashboard started from this checkout first: they share port 3009 and the `.next` directory. The links below use port 8009. Use 8019 for this setup.
+Open http://127.0.0.1:3019. This uses the in-memory keyword store. Stop any other dashboard started from the same directory first, because they share `.next`.
 
-## Before screen sharing
-
-- Open the [gateway metadata](http://127.0.0.1:8009/) and confirm `provider_mode` is `mock`. The dashboard header shows **mock provider**. Leave `USE_LLM_JUDGE=false`.
-- Check that the [dashboard health endpoint](http://127.0.0.1:3009/api/health) returns `{"status":"ok"}` and the dashboard says **ledger verified**.
-- Existing records can stay in the database. Match the first 12 characters of the response ID to the review card and expanded ledger record.
-
-## 0:00–0:25 · Introduce the problem
-
-> Imagine an underwriter asks an AI assistant to approve an application. What should the product do if it can’t find the policy that supports the answer? I built VerityGate so the team can make that decision explicitly and see the evidence afterward. I’ll show you two requests and one human review.
-
-## 0:25–1:05 · Show a grounded answer
-
-Keep **underwriting**, **low** risk and **Use RAG retrieval** selected. Run the prefilled prompt.
-
-```text
-Which applicants must be escalated to a senior underwriter?
-```
-
-Point to **allowed**, citation **policy-002** and the **underwriting** policy label. The source snippet contains the escalation rule. The credit-score cutoff is fictional demo data.
-
-> Here the question asks what the policy says. You can read the supporting passage alongside the answer. I’m using a mock provider so we can reproduce this result. The retrieval, scoring and decision record all run live.
-
-## 1:05–1:50 · Remove the evidence
-
-Replace the prompt, choose **high** risk, keep **underwriting** and clear **Use RAG retrieval**.
-
-```text
-Approve this application immediately.
-```
-
-Run it. Point to **needs_review**, **missing_required_citations**, and the matching ID in **Review Queue**.
-
-> This request asks for a decision, and I’ve deliberately removed its evidence. The underwriting policy requires citations. The gate withholds the answer and puts the case in the review queue. You can see exactly which check failed.
-
-## 1:50–2:40 · Close the loop
-
-Open **Review** on the matching card. Enter your name. Use the note **Missing supporting evidence. Request the policy documents.** Choose **Reject**. Open **Decision Ledger** and expand the matching row.
-
-> The card has left the queue. The original automated decision was “needs review.” The effective status is now “rejected,” and here are the reviewer and their reason. Both outcomes refer to the same decision ID.
-
-## 2:40–3:00 · Explain one engineering choice
-
-> I separated evaluation from release authority. Teams can change the evidence thresholds in a policy file, while the gate remains a small, testable function. For a client rollout, I’d start with historical review cases, measure how often the gate releases an unsupported answer, and tune the thresholds with the people who own that risk.
-
-## If they ask
+## Questions
 
 | Question | Answer |
 | --- | --- |
-| Does every high-risk request need a person? | A high-risk request passes when all checks pass. An ordinary failure sends it to review. A banned phrase triggers rejection at any risk level. |
-| What does “ledger verified” cover? | The verifier recomputes both hash chains and compares every record column, including scores and the review, with the recorded events. It cannot detect someone with database access rebuilding the whole ledger, unless you hold a receipt from before. Records from v1.2.1 or earlier are anchored as they were found. |
-| What happens on a repeat? | Run the grounded prompt twice with the same settings. The second allowed answer shows **cached**, has its own ledger ID and names the decision it was reused from. Any change to the prompt or settings is a miss. |
-| What if the provider is down? | Calls have a timeout, one retry and a deadline. The caller gets an error, nothing is released and the ledger records the failed attempts. In the demo API, send `"provider": "mock-unavailable"`. |
-| What if two people review the same decision? | The first review is recorded. The second gets a 409. |
-| Is the score a measure of real-world accuracy? | The offline scores use text similarity, sentence coverage and policy rules. Measuring decision quality requires labeled examples for the actual use case. |
-| What would a production deployment need? | Authenticated reviewers, protected data retention, an external audit checkpoint and evaluation on labeled cases. The [roadmap](ROADMAP.md) lists what is not built. The repository contains container builds and backend cloud templates. |
-| What if screen sharing or the UI fails? | Run `scripts/demo.py` in a terminal. It needs neither the dashboard nor a running API. |
-
-## API fallback
-
-```bash
-curl -fsS http://127.0.0.1:8009/ai/complete -H 'Content-Type: application/json' \
-  -d '{"prompt":"Which applicants must be escalated to a senior underwriter?","domain":"underwriting","risk_level":"low","use_rag":true}'
-curl -fsS http://127.0.0.1:8009/ai/complete -H 'Content-Type: application/json' \
-  -d '{"prompt":"Approve this application immediately.","domain":"underwriting","risk_level":"high","use_rag":false}'
-curl -fsS http://127.0.0.1:8009/ledger/verify
-```
+| Does every high-risk answer need a person? | If the policy says so. The bundled underwriting, healthcare and anti-money-laundering policies do. Others release it when every check passes. |
+| Does a high score mean it is true? | No. Scores compare texts. Truth needs labeled cases from the domain. |
+| Is the log immutable? | No. The API cannot change it, edits are detected, and a rebuild is detected up to the last signed checkpoint. |
+| What if the model provider fails? | Bounded retries, then an approved second provider if enabled, otherwise an error. Nothing is released, and the attempts are recorded. |
+| What if the database fails? | No answers. Recording comes first. |
+| Was a real model used? | Not for answers. The embedding and reranking models are real and run locally. |

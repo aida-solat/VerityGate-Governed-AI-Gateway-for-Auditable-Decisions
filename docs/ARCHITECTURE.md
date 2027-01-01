@@ -1,113 +1,130 @@
 # VerityGate architecture
 
-VerityGate makes a release decision after a provider returns an answer. The central interface is `POST /ai/complete`. Its response links the caller to a ledger record via `decision_id` and a ledger receipt. The dashboard uses the same HTTP interface as any other client.
-
 ```mermaid
 flowchart LR
-    UI[Dashboard or API client] --> R[Resolve provider and domain policy]
-    R --> C{Identical allowed request cached?}
-    C -->|Miss| E[Retrieve evidence]
-    E --> M[Call approved provider]
-    M -->|All attempts fail| F[Record failure, return error]
-    M --> S[Score the output]
-    S --> G[Apply risk gate]
-    G --> L[(Decision ledger)]
-    C -->|Hit| L
-    L --> D[Decision response]
-    L -->|Needs review| Q[Review queue]
-    Q --> H[Record human outcome]
-    H --> L
+    U[Dashboard or client] -->|token| A[Verify identity, membership, permission]
+    A --> L1[Rate limit and admission]
+    L1 --> C{Same request cached<br/>for the same access?}
+    C -->|No| R[Search permitted evidence]
+    R --> P[Approved provider]
+    P --> E[Evaluate]
+    E --> G[Deterministic gate]
+    C -->|Yes| W
+    G --> W[Recheck access and evidence,<br/>append to tenant ledger]
+    W --> O[Answer or withholding message,<br/>with receipt]
+    W -->|needs review| H[Reviewer opens and decides]
+    H --> W2[Append review]
+    S[External signer] -.->|reads events,<br/>signs checkpoints| W
 ```
 
-## Routing and providers
+The API is a FastAPI application. PostgreSQL holds tenants, evidence and ledgers. Redis holds the cache and shared limits, and can be lost without losing answers or records. The dashboard is a Next.js application that keeps the caller's token on its server side.
 
-`PROVIDER_MODE` decides which providers exist. In `mock` mode only the offline mock is registered. In `live` mode only OpenAI and Anthropic adapters with an API key are registered, so no strategy or failure can route a live request to the mock. Ambiguous settings stop startup.
+## Deployment profiles
 
-The default `risk` strategy favors cost for low risk, a quality/cost calculation for medium risk and quality for high risk, using static provider profiles. A policy can restrict vendors with `approved_providers`. A request that names an unknown or unapproved provider gets 422.
-
-Each provider call has a timeout, a bounded number of retries with backoff, and a deadline for the whole completion. SDK retries are disabled so that these limits hold.
-
-| Failure | Retried | Failover, if enabled | HTTP status |
+| | `demo` | `integration` | `shared` |
 | --- | --- | --- | --- |
-| Timeout | yes | yes | 504 |
-| Rate limit, connection error, 5xx | yes | yes | 503 |
-| Empty or truncated answer | yes | yes | 502 |
-| Authentication, unknown model | no | yes | 502 |
-| Invalid request, vendor refusal, unrecognized error | no | no | 502 |
+| For | Trying it offline | The real stack on one machine | Anything other people can reach |
+| Database | SQLite | PostgreSQL | PostgreSQL, no default password |
+| Retrieval | In-memory keywords | Hybrid | Hybrid |
+| Sign-in | Demo issuer | Demo issuer allowed | Your identity provider |
+| Redis | Optional | Optional | Required |
 
-Failover is off by default because it sends the prompt and evidence to a second vendor. When on, it only uses providers the policy approves, and never replaces a provider the caller named. The second provider's answer goes through the same evaluation and gate. If every attempt fails, nothing is released and a `provider_failure` event records the attempts.
+The profile is independent of `PROVIDER_MODE`, which is `mock` or `live`. Unsafe combinations stop startup. So does a PostgreSQL role that could bypass row-level security, a table where it is not forced, or an old schema.
 
-## Evidence
+## Identity and tenants
 
-Retrieval filters the in-memory evidence store by domain, then ranks documents using 60% hashed-vector cosine similarity and 40% keyword overlap. Up to three positive-scoring matches become citations with their source and content hash. The four bundled documents cover underwriting and cold-chain logistics. A domain can have a policy even when it has no seeded evidence. PostgreSQL stores the decision ledger in Compose. The demo evidence index stays in application memory.
+The API accepts tokens with an asymmetric signature from one configured issuer, for its own audience, with the time claims it requires. Keys come from a configured location, never from the token.
 
-## Evaluation and release
+Each request resolves the caller's membership from the database. A session is then bound to one tenant, and isolation is applied twice:
 
-At startup the API loads domain policies from YAML and refuses invalid files. Each policy provides thresholds for faithfulness, citation coverage and policy compliance, plus citation requirements and banned phrases. Its version is a digest of its content. A domain without a policy is evaluated against `default`, and the response sets `policy_fallback`. See the [policy files](../backend/app/governance/policies) and [evaluator](../backend/app/evaluation/pipeline.py).
+- **In code.** Every query filters by the bound tenant. An unbound session raises an error.
+- **In PostgreSQL.** Row-level security is enabled and forced on every tenant table. The tenant is set for each transaction, so a pooled connection cannot keep it. The API connects as a role that owns nothing, and cannot change or delete ledger events.
 
-The offline evaluator measures output/evidence similarity, the fraction of sentences similar to a citation and banned-phrase matches. With `USE_LLM_JUDGE=true`, a model supplies the faithfulness and compliance scores. `JUDGE_PROVIDER` selects it. If that is empty, the generating provider judges its own answer. Both scores must be JSON numbers from 0 to 1. Any other verdict is discarded, the heuristic runs, and `judge_fallback_reason` is set in the response, the ledger and a metric. Citation coverage and banned-phrase checks run in either mode.
+Access is checked again in the transaction that releases an answer. If the caller's membership or the cited evidence changed in the meantime, the answer is discarded and a `release_blocked` event is written.
 
-| Risk | All checks pass | One ordinary failure | Multiple ordinary failures | Any banned phrase |
-| --- | --- | --- | --- | --- |
-| Low | allowed | warned | warned | rejected |
-| Medium | allowed | warned | needs_review | rejected |
-| High | allowed | needs_review | needs_review | rejected |
+SQLite has no row-level security. That is why it is limited to the demo profile.
 
-`allowed` and `warned` return the generated text. `needs_review` and `rejected` return a withholding message. The raw output is retained in the database. A high-risk answer that passes every check is released without a person. The rule matrix lives in the [risk gate](../backend/app/governance/risk.py).
+## Policy and gate
 
-## Cache and accounting
+Policies are [YAML files](../backend/app/governance/policies), one per domain. Their version is a digest of their content. Invalid files stop startup. The tenant's configuration lists its domains and can raise the minimum risk and narrow the providers.
 
-Only allowed answers are cached, and a hit requires an identical request: prompt, domain, risk, retrieval setting, forced provider and metadata. The key also contains the policy version, the evidence corpus version and a configuration version covering the application, evaluator, prompts, models, routing and judge settings.
+| Outcome | When |
+| --- | --- |
+| `rejected` | The answer contains a banned phrase, at any risk level |
+| `needs_review` | The policy requires a person at this risk level, or required citations are missing |
+| `allowed` | Every check passes |
+| `needs_review` | High risk and any failed check, or medium risk and more than one |
+| `warned` | Any other failed check. The answer is released with a warning. |
 
-- **Expiry.** Entries expire after `CACHE_TTL_SECONDS` (default one hour). A hit does not extend it.
-- **Invalidation.** Changing a policy, a document or a covered setting changes the key, so old entries stop matching at once. The in-memory cache is also emptied by a restart. For Redis, delete the keys matching `vg:cache:v2:*`.
-- **Integrity.** Before serving a hit, the gateway compares the answer, citations and evaluation with the source decision in the ledger. A mismatch, or an entry from another database, counts as a miss.
-- **Provenance.** A hit gets a new decision ID, zero model cost, and a ledger event naming the source decision and its event hash.
+The first matching row applies. The bundled underwriting, healthcare and anti-money-laundering policies require a person at high risk. The model does not choose the outcome. If the optional LLM judge is on, two scores come from a model and can influence it. An unusable verdict falls back to the heuristic scores, and the reason is recorded.
 
-A policy can set `semantic_cache: true` to also match similar prompts by cosine similarity, for low-risk requests only. No bundled policy does. The bundled embedding ignores word order, so prompts with opposite meanings can be identical to it.
+## Providers
 
-Setting `REDIS_URL` selects the shared Redis adapter. Redis errors behave as misses. Cost values are estimates from configured token prices for the completion call. They exclude judge calls and failed attempts.
+| Failure | Retried | Other provider, if enabled | Opens the circuit |
+| --- | --- | --- | --- |
+| Timeout, rate limit, connection error, 5xx | yes | yes | yes |
+| Empty or truncated answer | yes | yes | no |
+| Authentication, unknown model | no | yes | yes |
+| Invalid request, refusal, unrecognized error | no | no | no |
 
-## Ledger and human review
+All stages share one request deadline. SDK retries are disabled so that these limits hold. A provider that ignores cancellation cannot hold the caller, and the number of such abandoned calls is limited.
 
-The ledger has two linked parts, written in one transaction before the response is sent.
+The circuit breaker counts failures per provider and model. After five in a row it skips the provider for 30 seconds, then lets one probe through. Failover is off by default because it sends data to a second vendor. A forced provider is never replaced. An answer from a second provider passes the same evaluation and gate.
 
-| | `decisions` | `ledger_events` |
+## Cache and idempotency
+
+A cached answer is reused only for an identical request by someone with identical access, under the same policy, evidence and configuration versions, within an hour. Before use it is compared with its source decision in the ledger. A hit is a new decision with its own event.
+
+An idempotency key covers client retries. It is completed in the same transaction as the decision. It does not prevent a model vendor from billing twice if the process dies after the vendor answered.
+
+## Ledger
+
+Each tenant has a chain. An event's hash covers its whole envelope: tenant, sequence, previous hash, type, time, actor with roles, and body. A decision's body has the effective risk, policy rules and version, evidence references, scores, provider attempts, costs, cache source and digests of the raw text.
+
+| Table | Holds | The API's role may |
 | --- | --- | --- |
-| Holds | Current state of each decision, with raw prompt, output and evidence | Append-only history: `decision`, `review`, `provider_failure`, `legacy_anchor` |
-| Hash covers | Input, citation digest, output and original gate (unchanged since v0.1.0) | The full event: policy rules and version, citations, evaluation, provider attempts, cache source, digests of the raw text |
-| Written by | Insert, then one review update | Insert only |
+| `tenant_events` | The chain | Add |
+| `tenant_decisions` | Current state | Add, and set the review once |
+| `decision_content` | Prompt, answer, evidence text, review note and correction | Add, and set the review fields |
 
-**Concurrency.** Appends take a single writer lock: `BEGIN IMMEDIATE` on SQLite, a transaction-scoped advisory lock on PostgreSQL. It works across threads, processes and hosts. Unique constraints on the event chain reject a fork even from a writer that skips the lock. Appends are therefore serialized, which limits write throughput. If the lock or database is unavailable, the API returns 503 and releases nothing.
+Appends take a lock per tenant, so tenants do not wait for each other. Unique constraints refuse a fork even without the lock. If an event cannot be written, nothing is released.
 
-**Reviews.** The dashboard lists `needs_review` records and supports approve or reject. The API also accepts `warned` records and supports `override` with a correction. Eligibility is checked under the writer lock, so the first review wins and any other gets 409. The original decision event never changes. Reviewer identity is caller-supplied and marked `self-reported`.
+Raw text is separate so that an operator can erase it. The digests stay and the chain remains valid.
 
-**Verification.** `GET /ledger/verify` recomputes both chains and compares every column of every record with its events, on one consistent snapshot. It reports edits, deletions, forks and records without an event.
+`GET /ledger/verify` recomputes the chain and compares every column and text with it. It finds edits. It cannot find a chain that was rebuilt from scratch, because the hashes are not secret.
 
-**What it cannot show.** Hashes are unkeyed and stored beside the data. Someone with write access could rebuild the entire ledger or drop its newest events. Each completion returns a receipt, `ledger_seq` and `ledger_event_hash`. A receipt stored elsewhere can be passed to `/ledger/verify` to expose both. Nothing stores receipts automatically.
+### Checkpoints
 
-**Older ledgers.** Records from before the event log keep their original hashes and are never rewritten or backfilled, so they have no stored provenance. The first append anchors them with one digest over all their columns. It fixes their state from then on and says nothing about earlier changes. If the old chain was already broken, verification keeps reporting it.
+The [checkpointer](../checkpointer/vgcheckpoint.py) is a separate program with its own Ed25519 key. It exports the events as an auditor, recomputes them with its own code, and signs the newest hash. It refuses to sign a ledger that contradicts what it signed before. Verifiers need only the public trust file.
 
-## Design trade-offs
+A rebuilt or truncated ledger then fails verification, up to the newest checkpoint. Later events are protected by the next one. The API can read checkpoints, show how much is covered, and stop releasing answers if `CHECKPOINT_MAX_AGE_SECONDS` is exceeded. It never has a signing key.
 
-| Decision | Operational consequence | When to revisit |
+### Older ledgers
+
+Records from v1.2.1 and earlier, and from unreleased 1.3 builds, stay in their own tables with their original hashes. They belong to no tenant, are not served by the API, and can be verified with `python -m app.admin verify-legacy`.
+
+## Trade-offs
+
+| Decision | Consequence | Reconsider when |
 | --- | --- | --- |
-| Keep policy thresholds and release rules separate from the evaluator | The same scores and risk level produce a repeatable gate outcome. Threshold changes can shift the volume of human reviews. | Calibrate against labeled cases when adding a domain or changing the judge. |
-| Commit the ledger row before returning a response, including on cache hits | Every successful completion ID can be looked up. A database write failure also prevents an otherwise usable answer from being served. | If the API needs an availability target that allows deferred auditing, define the delivery and recovery guarantees first. |
-| Allow one review per decision | Conflicting outcomes cannot both be recorded. A mistaken review cannot be corrected through the API. | Add appeal and multi-reviewer events if the workflow needs them. The event log can hold them. |
-| Serialize ledger appends | The chain cannot fork, at the cost of one append at a time across all replicas. | Partition into one chain per tenant if append throughput becomes the limit. |
-| Match cached requests exactly | Fewer hits, and no answer to a different question. | Enable `semantic_cache` for a low-risk domain only after testing a real embedding model on its prompts. |
+| Commit before answering | Every answer can be looked up. A database outage stops answers. | Availability matters more than a complete record. |
+| One lock per tenant ledger | No forks. A tenant's decisions are written one at a time, at a few milliseconds each. | One tenant needs hundreds of decisions per second. |
+| Exact-match cache | Few hits, and no answer to another question. Real embeddings also place "approve Alice, reject Bob" above 0.92 similarity with its opposite. | Not for consequential questions. |
+| Retrieval models inside the API process | No text leaves the process. CPU limits throughput, and a busy tenant slows others down. | Retrieval needs to scale separately. |
+| Concurrency limits per process | Simple. With N replicas a tenant can have N times as much work running. | Strict global limits are needed. |
+| One review per decision | No conflicting outcomes. A mistaken review cannot be undone. | Appeals or several reviewers are needed. |
 
 ## Implementation map
 
 | Concern | Source |
 | --- | --- |
-| Request orchestration and cache path | [Gateway service](../backend/app/service.py) |
-| Schemas and response fields | [Pydantic models](../backend/app/schemas) |
-| Model selection, adapters, retries and failover | [Providers](../backend/app/providers) |
-| Evidence store and ranking | [Retrieval](../backend/app/rag) |
-| Recording and verifying decisions | [Ledger](../backend/app/governance/ledger.py) |
-| Writer lock and tables | [Database](../backend/app/db.py) |
-| Review API | [Review](../backend/app/api/review.py) |
-| Browser workflow | [Dashboard](../frontend/app/page.tsx) |
-| Local stack and cloud templates | [Deployment guide](DEPLOYMENT.md) |
+| Request flow | [service.py](../backend/app/service.py) |
+| Tokens, roles, memberships | [security/](../backend/app/security) |
+| Tables, tenant binding, locks | [db.py](../backend/app/db.py) |
+| Migrations and row-level security | [migrations/](../backend/app/migrations), [migrate.py](../backend/app/migrate.py) |
+| Retrieval | [rag/](../backend/app/rag) |
+| Providers, retries, failover | [providers/](../backend/app/providers) |
+| Breaker, rates, admission | [limits/](../backend/app/limits) |
+| Policy, gate, ledger, checkpoints | [governance/](../backend/app/governance) |
+| External signer | [checkpointer/](../checkpointer) |
+| Dashboard | [frontend/](../frontend/app/page.tsx) |
