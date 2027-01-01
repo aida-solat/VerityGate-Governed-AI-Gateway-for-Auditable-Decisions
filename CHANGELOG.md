@@ -48,6 +48,10 @@ Work toward 1.3. Both components report `1.3.0-dev`. **The API changes incompati
 
 ### Fixed
 
+- ONNX Runtime sent usage telemetry to Microsoft by default. It is now switched off before the
+  library loads. This does not restrict the network: see the
+  [threat model](docs/THREAT_MODEL.md#outbound-connections).
+
 Defects of v1.2.1:
 
 - Low-risk, `cost` and `latency` routing sent live traffic to the mock provider even when a real
