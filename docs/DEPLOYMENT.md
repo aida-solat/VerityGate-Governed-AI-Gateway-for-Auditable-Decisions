@@ -33,6 +33,7 @@ Set `DEPLOYMENT_PROFILE=shared`. The [runbook](RUNBOOK.md) has the steps. You ne
 - TLS in front of the API and the dashboard
 - the model files, mounted read-only
 - provider keys from a secret store
+- a firewall or network policy that limits [outbound connections](THREAT_MODEL.md#outbound-connections)
 
 The dashboard has no login of its own outside the demo. Put an identity-aware proxy in front of it that adds the `Authorization` header. This has not been tested with a real one.
 

@@ -3,11 +3,15 @@
 Files are pinned by revision and SHA-256 in models.json and fetched by
 scripts/fetch_models.py. Nothing is downloaded here, no text leaves the
 process, and a missing or altered file is an error, never a silent substitute.
+
+ONNX Runtime sends usage telemetry to Microsoft unless it is told not to. This
+is the only module that may import it, because the switch must be set first.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Protocol
@@ -52,6 +56,9 @@ class _OnnxModel:
             with path.open("rb") as handle:
                 if hashlib.file_digest(handle, "sha256").hexdigest() != expected:
                     raise ModelUnavailable(f"{path} does not match its pinned checksum")
+        # Read once, when the library loads. Its API for this comes too late: one
+        # event is sent anyway. Overwritten, because "" or "0" mean telemetry.
+        os.environ["ORT_DISABLE_TELEMETRY"] = "1"
         try:
             import onnxruntime
             from tokenizers import Padding, Tokenizer, Truncation

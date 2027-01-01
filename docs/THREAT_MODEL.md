@@ -27,7 +27,27 @@ What the code defends against, how that was checked, and what remains. "Tested" 
 | Provider failure or runaway cost | Deadline, retry limits, breaker, quotas. Unknown costs are counted. | There is no spending cap in currency. |
 | Cross-site requests to the dashboard | HttpOnly, SameSite=Strict cookie and an Origin check. Only listed API paths are forwarded. | There is no content security policy. |
 | Vulnerable dependencies | On 1 January 2027 `pip-audit` and `pnpm audit --prod` reported none. | The lint toolchain had 29 advisories. It is not in the runtime image. Container base images were not scanned. |
+| A dependency contacts its vendor | ONNX Runtime 1.32 sends usage telemetry to Microsoft by default. It is switched off before the library loads, and CI checks that the API image then opens no connection to the collector. See [outbound connections](#outbound-connections). | This is a setting in our own process, not a network barrier. Another dependency, an update or injected code could still connect out. |
 | Exposure of raw text | Logs and metrics were tested for prompts, tokens and tenant names. Raw text is in one table and can be erased per decision. | Backups keep erased text until they expire. Retention is not automated. Encryption at rest is up to the database. |
+
+## Outbound connections
+
+**Telemetry is off. Egress is not restricted.** These are different controls:
+
+| | What it does | Who enforces it | State |
+| --- | --- | --- | --- |
+| Telemetry switch | Asks one library not to send anything | The library itself | Done in code, for every deployment |
+| Egress restriction | Blocks every destination that is not allowed, whatever the code does | The network: firewall, security group or network policy | Not provided. Neither the Compose file nor the cloud templates restrict outbound traffic. |
+
+For real use, allow the API to reach only its database, Redis, identity provider, model providers and trace collector.
+
+What was observed with ONNX Runtime 1.32.0 in a Docker network without a route out, against a stand-in for the collector:
+
+- **By default** it connected about 10 seconds after loading. In one minute of embedding and reranking it sent one event, with the operating system, processor architecture, container type, library version, process name, session IDs and a hashed device ID. Marker texts placed in the query and the document were not in it.
+- **After calling its `disable_telemetry_events()`** it sent the same event.
+- **With `ORT_DISABLE_TELEMETRY=1`** it made no connection.
+
+This is one version and one minute. The library's [source](https://github.com/microsoft/onnxruntime/blob/v1.32.0/onnxruntime/core/platform/telemetry_1ds.cc) defines more events, such as model names and hashes, run counts and filtered error messages. The stand-in did not receive any of those in this test. We found no evidence that prompts or evidence were sent, and have not proven that for every event.
 
 ## Blockers for real or regulated use
 
@@ -36,4 +56,5 @@ What the code defends against, how that was checked, and what remains. "Tested" 
 3. Retention, erasure and backup rules for prompts, answers and evidence.
 4. Evaluation on the domain's own labeled cases.
 5. Live provider accounts, contracts and data-residency decisions.
-6. An independent security review and load tests on the target infrastructure.
+6. Outbound network access limited to known destinations.
+7. An independent security review and load tests on the target infrastructure.

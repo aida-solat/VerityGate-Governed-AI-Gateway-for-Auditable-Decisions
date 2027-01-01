@@ -10,7 +10,7 @@ Applies to `RETRIEVAL_BACKEND=postgres`. The offline demo uses a small keyword s
 4. **Fusion.** Reciprocal rank fusion (k = 60) merges the lists by rank. Ties break by document and chunk.
 5. **Reranking.** The cross-encoder `cross-encoder/ms-marco-MiniLM-L6-v2` (Apache 2.0) reorders the best ten. The top three become citations.
 
-Both models run locally on the CPU through ONNX Runtime. [models.json](../backend/app/rag/models.json) pins their revision and checksums. A missing or altered file is an error.
+Both models run locally on the CPU through ONNX Runtime. [models.json](../backend/app/rag/models.json) pins their revision and checksums. A missing or altered file is an error. The telemetry of ONNX Runtime is [switched off](THREAT_MODEL.md#outbound-connections).
 
 Tenant, domain, clearance and group filters are part of both searches. Text a person may not see never reaches the fusion, the reranker or a provider. If a model fails, the request fails, unless the policy sets `allow_degraded_retrieval`. Such answers are marked and not cached.
 
