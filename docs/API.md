@@ -64,6 +64,7 @@ Errors have the form `{"detail": {"error": "...", "message": "..."}}`. Input val
 | 409, 403 | `above_your_clearance` | The answer uses evidence you may not read |
 | 409 | `content_not_opened`, `own_request`, `not_awaiting_review`, `banned_by_current_policy` | The review is not possible |
 | 409 | `idempotency_key_reused`, `idempotency_in_progress` | See above |
+| 409 | `idempotency_claim_lost` | The request ran too long and a retry with its key took over. Nothing was released. Retry with the same key to get the other result. |
 | 413 | `too_large` | Bodies are limited to 64 KB, evidence to 1 MB |
 | 422 | `provider_selection` | Unknown or unapproved provider |
 | 429 | `rate_limit_minute`, `rate_limit_day` | See `Retry-After` |

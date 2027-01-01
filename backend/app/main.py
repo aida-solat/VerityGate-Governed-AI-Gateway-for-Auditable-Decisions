@@ -100,12 +100,17 @@ async def overloaded(_: Request, exc: Overloaded) -> JSONResponse:
                   headers={"Retry-After": str(exc.retry_after)})
 
 
+CLAIM_LOST = ("Another request with this key took over, because this one ran too long. "
+              "Nothing was released. Retry with the same key to get the other result.")
+
+
 @app.exception_handler(IdempotencyConflict)
 async def idempotency_conflict(_: Request, exc: IdempotencyConflict) -> JSONResponse:
     return _error(409, f"idempotency_{exc.reason}", {
         "key_reused": "This key was used for a different request or under other access rights.",
         "in_progress": "The first request with this key is still running.",
         "evidence_changed": "The evidence of this decision changed. Ask again with a new key.",
+        "claim_lost": CLAIM_LOST,
     }[exc.reason])
 
 
@@ -119,9 +124,9 @@ async def completion_failed(_: Request, exc: CompletionFailed) -> JSONResponse:
 @app.exception_handler(ReleaseBlocked)
 async def release_blocked(_: Request, exc: ReleaseBlocked) -> JSONResponse:
     status = 403 if exc.reason == "authorization_changed" else 409
-    return _error(status, exc.reason,
-                  "Access or evidence changed while the answer was prepared. "
-                  "Nothing was released.",
+    message = (CLAIM_LOST if exc.reason == "idempotency_claim_lost" else
+               "Access or evidence changed while the answer was prepared. Nothing was released.")
+    return _error(status, exc.reason, message,
                   request_id=exc.event.decision_id, receipt=receipt_for(exc.event).model_dump())
 
 

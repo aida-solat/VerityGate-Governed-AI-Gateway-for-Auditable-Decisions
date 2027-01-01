@@ -224,6 +224,7 @@ class IdempotencyKey(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))
     decision_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
+    owner: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)  # see Claim
 
 
 # --------------------------------------------------------------------------

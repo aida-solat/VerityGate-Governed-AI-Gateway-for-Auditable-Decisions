@@ -65,6 +65,7 @@ Publish the `.checkpoints.jsonl` files and `trust.json` to storage that others c
 | 502 with `auth` or `misconfigured` | Key or model name is wrong | Fix the setting and restart. |
 | 503 `retrieval_unavailable`, `embedding_model_mismatch` | Documents were embedded with another model | Publish them again. |
 | 409 `idempotency_in_progress` after a crash | The key is held for up to 150 seconds | Retry later with the same key. |
+| 409 `idempotency_claim_lost` | A request outlived its claim and was replaced. Its answer was discarded. | Retry with the same key. If it repeats, look for paused processes or long lock waits. |
 | Redis is down | Answers continue without cache. Limits apply per process. | Restore Redis. |
 | A token was stolen | It works until it expires | Deactivate the member. |
 

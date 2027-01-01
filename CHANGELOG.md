@@ -31,7 +31,9 @@ Work toward 1.3. Both components report `1.3.0-dev`. **The API changes incompati
 - Reviewers see the withheld answer and can correct it. Opening it is recorded.
 - Requesters can fetch the outcome of their own decisions after a review.
 - Externally signed ledger checkpoints, with a separate verifier.
-- Circuit breaker, tenant rates and quotas, bounded concurrency, body limits, idempotency keys.
+- Circuit breaker, tenant rates and quotas, bounded concurrency, body limits.
+- Idempotency keys. Each claim has an owner, so a worker that outlives its claim can neither release
+  its answer nor disturb the worker that replaced it.
 - Costs of judge calls, a count of calls with unknown cost, and time per stage.
 - Erasing the raw text of a decision without breaking the ledger.
 - Self-checking demo, smoke test, load test, failure drill and retrieval evaluation.

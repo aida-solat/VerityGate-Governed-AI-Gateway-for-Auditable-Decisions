@@ -283,6 +283,8 @@ class Gateway:
         response.latency_ms = round((time.perf_counter() - start) * 1000, 2)
 
         def release_check(session: Session) -> str | None:
+            if claim and not claim.is_held(session):
+                return "idempotency_claim_lost"
             if not still_authorized(session, principal):
                 return "authorization_changed"
             if response.citations and not self.store.still_citable(

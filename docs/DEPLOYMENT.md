@@ -21,7 +21,7 @@ python3 scripts/smoke.py http://127.0.0.1:3010
 
 Everything binds to loopback. A `migrate` container creates the schema as the owner and exits. The API connects with fewer rights. Set `OTEL_ENABLED=true` to send traces to the collector.
 
-`docker compose down` keeps the data. `docker compose down -v` deletes it. Use `docker compose -p NAME` for a second, separate stack.
+`docker compose down` keeps the data. Adding `-v` deletes the database: see [resetting the demo](DEMO.md#optional-reset-the-demo) first. Use `docker compose -p NAME` for a second, separate stack.
 
 ## Shared deployment
 
@@ -63,7 +63,7 @@ The dashboard reads `BACKEND_URL` and `DEMO_LOGIN` when it starts.
 ## Upgrading an existing ledger
 
 1. Stop every process that uses the database and back it up. For SQLite: `sqlite3 veritygate.db ".backup 'backup.db'"`.
-2. Run `python -m app.migrate`. It adds tables and alters none. In the demo profile the API does this itself when it starts.
+2. Run `python -m app.migrate`. It adds tables and columns, and changes no existing record. In the demo profile the API does this itself when it starts.
 3. Run `python -m app.admin verify-legacy` and keep the output, including the archive digest.
 
 Old records stay a separate, read-only archive. They are not assigned to a tenant, because nothing in them says whose they are. There is no automatic downgrade, but v1.2.1 ignores the new tables. Records it writes after the upgrade are outside the new ledgers.

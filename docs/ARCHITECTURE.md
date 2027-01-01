@@ -75,7 +75,11 @@ The circuit breaker counts failures per provider and model. After five in a row 
 
 A cached answer is reused only for an identical request by someone with identical access, under the same policy, evidence and configuration versions, within an hour. Before use it is compared with its source decision in the ledger. A hit is a new decision with its own event.
 
-An idempotency key covers client retries. It is completed in the same transaction as the decision. It does not prevent a model vendor from billing twice if the process dies after the vendor answered.
+An idempotency key covers client retries. The first request claims the key for a limited time and completes it in the same transaction as the decision. If its worker dies, the claim runs out and a retry takes over.
+
+A worker that is only slow may still be running at that point. Every claim therefore has a random owner, which is checked inside the transaction that records the decision. A worker that lost its claim records no decision and releases nothing. Its work appears in the ledger as `release_blocked`. It also cannot complete or free the claim of its successor.
+
+This gives one recorded decision per key. It does not give one model call per key: after a crash or a takeover the provider is asked again, and may bill again.
 
 ## Ledger
 

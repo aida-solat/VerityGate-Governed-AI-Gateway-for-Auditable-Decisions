@@ -4,7 +4,7 @@
                                      (or DATABASE_URL) to the current schema
 
 On PostgreSQL run it as the schema owner, never as the API's own role. Back up
-first: migrations only add tables, but there is no downgrade.
+first: migrations only add tables and columns, but there is no downgrade.
 """
 from __future__ import annotations
 
