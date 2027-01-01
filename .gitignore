@@ -71,5 +71,8 @@ crash.*.log
 # Downloaded model weights (scripts/fetch_models.py)
 .models/
 
-# Locally generated signing keys and checkpoints
-.checkpoints/
+# Locally generated signing keys and checkpoints, and copies of them
+.checkpoints*/
+
+# Database dumps
+*.dump

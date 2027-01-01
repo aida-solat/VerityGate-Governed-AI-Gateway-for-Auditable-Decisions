@@ -1,17 +1,37 @@
 # Three-minute VerityGate demo
 
-## Before you start
+## Set up once
 
 ```bash
 python3 scripts/fetch_models.py
 docker compose up -d --build --wait
-python3 scripts/smoke.py http://127.0.0.1:3010
 .venv/bin/python scripts/publish_checkpoint.py --api http://127.0.0.1:8010
 ```
 
-Open http://127.0.0.1:3010. The header should say **integration profile**, **mock provider** and **hybrid retrieval** once you sign in.
+## Before each demo
 
-To start over with empty ledgers, run `docker compose down -v` and move the `.checkpoints` directory away. This deletes the demo database.
+These commands keep all data. The smoke test asks a few questions, which adds decisions to the demo ledger.
+
+```bash
+docker compose ps
+python3 scripts/smoke.py http://127.0.0.1:3010
+```
+
+If a service is not running, start it and run the smoke test again:
+
+```bash
+docker compose up -d --wait
+```
+
+If Docker does not work, use the offline demo. It needs no services and no network:
+
+```bash
+.venv/bin/python scripts/demo.py --quick
+```
+
+Run `publish_checkpoint.py` again if you want the newest events covered by a signature. It only adds a checkpoint.
+
+Open http://127.0.0.1:3010. The header should say **integration profile**, **mock provider** and **hybrid retrieval** once you sign in.
 
 ## Walkthrough
 
@@ -79,3 +99,29 @@ Open http://127.0.0.1:3019. This uses the in-memory keyword store. Stop any othe
 | What if the model provider fails? | Bounded retries, then an approved second provider if enabled, otherwise an error. Nothing is released, and the attempts are recorded. |
 | What if the database fails? | No answers. Recording comes first. |
 | Was a real model used? | Not for answers. The embedding and reranking models are real and run locally. |
+
+## Optional: reset the demo
+
+> **Warning: this permanently deletes the demo database**, with every decision, review and ledger event in it. It is not part of preparing a demo, and a failed smoke test is not a reason for it. Try `docker compose up -d --wait` and `docker compose logs backend` first.
+
+Only if you want empty ledgers:
+
+1. Keep a copy of the database:
+
+   ```bash
+   docker compose exec -T postgres pg_dump -U veritygate_owner -Fc veritygate > "veritygate-demo-$(date +%Y%m%d-%H%M%S).dump"
+   ```
+
+2. Move the checkpoints and the signing key away. Do not delete them: without them, the old ledger can no longer be checked. The signer refuses to sign a new ledger that contradicts an old one.
+
+   ```bash
+   mv .checkpoints ".checkpoints-$(date +%Y%m%d-%H%M%S)"
+   ```
+
+3. Delete the database and start again:
+
+   ```bash
+   docker compose down --volumes
+   ```
+
+   Then follow [Set up once](#set-up-once).
