@@ -1,61 +1,89 @@
-from datetime import datetime
-
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
 
-from ..core.hashing import stable_hash
-from ..db import DecisionRecord
+from ..governance import ledger
 from ..observability import GATE_OUTCOMES
-from ..schemas import GateStatus, LedgerEntry, ReviewDecision, ReviewRequest
-from .deps import get_db
+from ..schemas import GateStatus, LedgerEntry, QueueItem, ReviewContent, ReviewRequest
+from ..security.access import Permission
+from ..service import Gateway
+from .deps import RequestContext, authorize, get_gateway
 
 router = APIRouter(prefix="/review", tags=["review"])
 
+MESSAGES = {
+    "not_awaiting_review": "decision is not awaiting review",
+    "own_request": "you cannot review your own request",
+    "content_not_opened": "open the withheld answer before deciding on it",
+    "above_your_clearance": "the answer uses evidence above your clearance",
+    "content_redacted": "the text of this decision was redacted",
+    "banned_by_current_policy": "the answer contains a phrase the policy bans",
+    "evidence_changed": "the cited evidence changed or was withdrawn",
+    "domain_not_authorized": "the tenant no longer has this domain",
+}
 
-@router.get("/queue", response_model=list[LedgerEntry])
-def review_queue(db: Session = Depends(get_db)) -> list[LedgerEntry]:
-    from ..governance import ledger
-    return ledger.list_entries(db, status=GateStatus.needs_review.value)
+
+def _conflict(exc: ledger.ReviewConflict) -> HTTPException:
+    return HTTPException(status_code=409, detail={
+        "error": exc.reason, "message": MESSAGES.get(exc.reason, exc.reason)})
+
+
+def _not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail="decision not found")
+
+
+@router.get("/queue", response_model=list[QueueItem])
+def review_queue(ctx: RequestContext = Depends(authorize(Permission.review))) -> list[QueueItem]:
+    """Decisions waiting for a person. Shows why, not what was said."""
+    return [
+        QueueItem(**e.model_dump(include=set(QueueItem.model_fields)),
+                  failed_checks=e.provenance["evaluation"]["failed_checks"],
+                  human_review_required=e.provenance["evaluation"]["human_review_required"])
+        for e in ledger.list_entries(ctx.db, status=GateStatus.needs_review.value)
+    ]
+
+
+@router.post("/{decision_id}/open", response_model=ReviewContent)
+def open_decision(
+    decision_id: str,
+    ctx: RequestContext = Depends(authorize(Permission.review)),
+    gateway: Gateway = Depends(get_gateway),
+) -> ReviewContent:
+    """Read the withheld answer and its evidence. The access is recorded first.
+    Refused if the evidence is above the reviewer's own clearance."""
+    try:
+        entry, content = ledger.open_for_review(
+            ctx.db, ctx.principal, decision_id,
+            lambda db, citations: gateway.store.may_read(db, ctx.principal.scope, citations))
+    except ledger.DecisionNotFound:
+        raise _not_found() from None
+    except ledger.ReviewConflict as exc:
+        raise _conflict(exc) from None
+    evaluation = entry.provenance["evaluation"]
+    return ReviewContent(
+        decision_id=decision_id, prompt=content.prompt or "", output=content.output or "",
+        citations=ledger.stored_citations(content), failed_checks=evaluation["failed_checks"],
+        human_review_required=evaluation["human_review_required"])
 
 
 @router.post("/{decision_id}", response_model=LedgerEntry)
 def submit_review(
     decision_id: str,
     req: ReviewRequest,
-    db: Session = Depends(get_db),
+    ctx: RequestContext = Depends(authorize(Permission.review)),
+    gateway: Gateway = Depends(get_gateway),
 ) -> LedgerEntry:
-    """Human-in-the-loop resolution of a withheld decision."""
-    rec = db.get(DecisionRecord, decision_id)
-    if not rec:
-        raise HTTPException(status_code=404, detail="decision not found")
-    if rec.status not in (GateStatus.needs_review.value, GateStatus.warned.value):
-        raise HTTPException(status_code=409, detail="decision is not awaiting review")
+    """Decide on a withheld or warned answer, once. The first review wins; any
+    other, even a simultaneous one, gets 409."""
 
-    note = req.note
-    if req.decision == ReviewDecision.approve:
-        rec.status = GateStatus.allowed.value
-    elif req.decision == ReviewDecision.reject:
-        rec.status = GateStatus.rejected.value
-    else:  # override -> human supplies corrected output
-        rec.status = GateStatus.allowed.value
-        if req.corrected_output:
-            # The original output stays immutable (it is hashed into the
-            # chain). The human correction is recorded as a review
-            # annotation alongside the original decision.
-            note = (
-                f"{note or ''} | corrected_output_hash="
-                f"{stable_hash(req.corrected_output)} | corrected_output="
-                f"{req.corrected_output}"
-            ).strip(" |")
+    def approval_check(db, row, content) -> str | None:
+        citations = ledger.stored_citations(content)
+        text = req.corrected_output or content.output
+        return gateway.approval_problem(ctx.principal, db, row.domain, text, citations)
 
-    rec.reviewer = req.reviewer
-    rec.review_decision = req.decision.value
-    rec.review_note = note
-    rec.reviewed_at = datetime.utcnow()
-    db.commit()
-    db.refresh(rec)
-
+    try:
+        entry = ledger.record_review(ctx.db, ctx.principal, decision_id, req, approval_check)
+    except ledger.DecisionNotFound:
+        raise _not_found() from None
+    except ledger.ReviewConflict as exc:
+        raise _conflict(exc) from None
     GATE_OUTCOMES.labels(status=f"reviewed_{req.decision.value}").inc()
-
-    from ..governance import ledger
-    return ledger.get_entry(db, decision_id)
+    return entry

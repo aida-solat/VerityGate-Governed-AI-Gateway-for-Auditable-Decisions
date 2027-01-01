@@ -18,6 +18,21 @@ jobs:
       run:
         shell: bash -el {0}
         working-directory: backend
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: veritygate
+          POSTGRES_PASSWORD: veritygate
+          POSTGRES_DB: veritygate_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U veritygate" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -26,9 +41,30 @@ jobs:
         with:
           environment-file: backend/environment.yml
           cache-environment: true
+          # The action only hashes environment.yml, which merely points to requirements.txt.
+          cache-environment-key: environment-${{ hashFiles('backend/requirements.txt') }}
+
+      - name: Cache retrieval models
+        uses: actions/cache@v4
+        with:
+          path: .models
+          key: models-${{ hashFiles('backend/app/rag/models.json') }}
+
+      - name: Fetch retrieval models (pinned, checksum verified)
+        run: python ../scripts/fetch_models.py
 
       - name: Run tests
-        run: pytest -q
+        env:
+          TEST_POSTGRES_URL: postgresql+psycopg://veritygate:veritygate@localhost:5432/veritygate_test
+          TEST_REDIS_URL: redis://localhost:6379/0
+        # Skips are listed. In this job only variants that cannot apply may skip.
+        run: pytest -q -rs
+
+      - name: Run the offline demo
+        run: python ../scripts/demo.py
+
+      - name: Run the demo on PostgreSQL with the real retrieval models
+        run: python ../scripts/demo.py --postgres postgresql+psycopg://veritygate:veritygate@localhost:5432/postgres
 
       - name: Check release metadata
         env:
@@ -60,15 +96,27 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Lint
-        run: pnpm lint
+        run: pnpm lint && pnpm exec tsc --noEmit
 
       - name: Build
         run: pnpm build
 
+  # ---------- The whole stack ----------
+  compose-smoke:
+    name: Compose stack starts and serves
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/fetch_models.py
+      - run: docker compose up -d --build --wait --wait-timeout 180
+      - run: python3 scripts/smoke.py http://127.0.0.1:3010
+      - if: failure()
+        run: docker compose logs --tail 100
+
   # ---------- Build & Push Images ----------
   build-images:
     name: Build & push container images
-    needs: [backend-test, frontend-test]
+    needs: [backend-test, frontend-test, compose-smoke]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

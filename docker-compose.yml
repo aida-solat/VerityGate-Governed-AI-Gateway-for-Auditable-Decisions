@@ -1,93 +1,118 @@
+# The integration profile on one machine: real PostgreSQL with pgvector, Redis
+# and local retrieval models, with the mock LLM and synthetic people.
+#
+#   python scripts/fetch_models.py        once
+#   docker compose up -d --build          dashboard on http://127.0.0.1:3010
+#   docker compose --profile observability up -d
+#
+# Everything binds to loopback. The passwords below are for this machine only;
+# the shared profile refuses default passwords and the demo sign-in.
+name: veritygate
+
+x-backend: &backend
+  build: ./backend
+  image: veritygate-backend:local
+  environment: &backend-env
+    DEPLOYMENT_PROFILE: integration
+    DEPLOYMENT_ID: compose
+    DEMO_ISSUER: "true"
+    PROVIDER_MODE: mock
+    MOCK_FAULT_PROVIDERS: "true"
+    RETRIEVAL_BACKEND: postgres
+    MODELS_DIR: /models
+    DATABASE_URL: postgresql+psycopg://veritygate_app:${APP_DB_PASSWORD:-local-app-only}@postgres:5432/veritygate
+    REDIS_URL: redis://redis:6379/0
+    METRICS_TOKEN: ${METRICS_TOKEN:-local-metrics-token-only}
+    CHECKPOINT_DIR: /checkpoints
+    OTEL_ENABLED: ${OTEL_ENABLED:-false}
+    OTEL_EXPORTER_ENDPOINT: http://otel-collector:4317
+  volumes:
+    - ./.models:/models:ro
+    # Published by the external signer. Never put signing.pem here.
+    - ./.checkpoints/published:/checkpoints:ro
+
 services:
-  # --- Application ---
-  backend:
-    build: ./backend
-    ports:
-      - "127.0.0.1:8009:8009"
-    environment:
-      - DATABASE_URL=postgresql+psycopg://veritygate:veritygate@postgres:5432/veritygate
-      - REDIS_URL=redis://redis:6379/0
-      - ROUTING_STRATEGY=risk
-      - OTEL_ENABLED=true
-      - OTEL_EXPORTER_ENDPOINT=http://otel-collector:4317
-      # - OPENAI_API_KEY=...
-      # - ANTHROPIC_API_KEY=...
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
-  frontend:
-    build:
-      context: ./frontend
-      args:
-        BACKEND_URL: http://backend:8009
-    ports:
-      - "127.0.0.1:3009:3009"
-    environment:
-      - BACKEND_URL=http://backend:8009
-    depends_on:
-      - backend
-
-  # --- Data stores ---
   postgres:
     image: pgvector/pgvector:pg16
     environment:
-      POSTGRES_USER: veritygate
-      POSTGRES_PASSWORD: veritygate
+      POSTGRES_USER: veritygate_owner
+      POSTGRES_PASSWORD: ${OWNER_DB_PASSWORD:-local-owner-only}
       POSTGRES_DB: veritygate
-    ports:
-      - "127.0.0.1:5432:5432"
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-local-app-only}
+    ports: ["127.0.0.1:${VG_POSTGRES_PORT:-5442}:5432"]
     volumes:
       - pg_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U veritygate"]
-      interval: 5s
-      retries: 5
+      # Over TCP: the temporary server of the first start listens on a socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U veritygate_owner -d veritygate"]
+      interval: 3s
+      retries: 20
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "127.0.0.1:6379:6379"
+    ports: ["127.0.0.1:${VG_REDIS_PORT:-6389}:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      retries: 5
+      interval: 3s
+      retries: 10
 
-  # --- Observability ---
+  # Runs as the schema owner, then exits. The API itself cannot change the schema.
+  migrate:
+    <<: *backend
+    command: ["sh", "-c", "python -m app.migrate && python -m app.admin seed-demo"]
+    environment:
+      <<: *backend-env
+      DATABASE_URL: postgresql+psycopg://veritygate_owner:${OWNER_DB_PASSWORD:-local-owner-only}@postgres:5432/veritygate
+    healthcheck: {disable: true}
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  backend:
+    <<: *backend
+    ports: ["127.0.0.1:${VG_API_PORT:-8010}:8009"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+
+  frontend:
+    build: ./frontend
+    image: veritygate-frontend:local
+    environment:
+      BACKEND_URL: http://backend:8009
+      DEMO_LOGIN: "true"
+    ports: ["127.0.0.1:${VG_DASHBOARD_PORT:-3010}:3009"]
+    depends_on:
+      backend: {condition: service_healthy}
+
   otel-collector:
+    profiles: [observability]
     image: otel/opentelemetry-collector-contrib:0.108.0
     command: ["--config=/etc/otel-config.yaml"]
-    volumes:
-      - ./infra/otel/otel-config.yaml:/etc/otel-config.yaml:ro
-    ports:
-      - "127.0.0.1:4317:4317" # OTLP gRPC
-      - "127.0.0.1:4318:4318" # OTLP HTTP
-      - "127.0.0.1:8888:8888" # Collector metrics
+    volumes: ["./infra/otel/otel-config.yaml:/etc/otel-config.yaml:ro"]
 
   prometheus:
+    profiles: [observability]
     image: prom/prometheus:v2.54.1
-    volumes:
-      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-    ports:
-      - "127.0.0.1:9090:9090"
-    depends_on:
-      - backend
-      - otel-collector
+    volumes: ["./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    configs: [{source: metrics_token, target: /run/metrics_token}]
+    ports: ["127.0.0.1:${VG_PROMETHEUS_PORT:-9091}:9090"]
 
   grafana:
+    profiles: [observability]
     image: grafana/grafana:11.2.2
-    ports:
-      - "127.0.0.1:3000:3000"
+    ports: ["127.0.0.1:${VG_GRAFANA_PORT:-3011}:3000"]
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-local-grafana-only}
       GF_AUTH_ANONYMOUS_ENABLED: "true"
     volumes:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
-    depends_on:
-      - prometheus
+    depends_on: [prometheus]
+
+configs:
+  metrics_token:
+    content: ${METRICS_TOKEN:-local-metrics-token-only}
 
 volumes:
   pg_data:

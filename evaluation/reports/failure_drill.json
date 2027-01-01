@@ -1,0 +1,106 @@
+{
+ "checks": 18,
+ "passed": 18,
+ "results": [
+  {
+   "step": "start",
+   "check": "ledger is valid",
+   "passed": true,
+   "events": 3
+  },
+  {
+   "step": "redis down",
+   "check": "questions are still answered, gated and recorded",
+   "passed": true
+  },
+  {
+   "step": "redis down",
+   "check": "nothing comes from the cache",
+   "passed": true
+  },
+  {
+   "step": "redis back",
+   "check": "the cache works again",
+   "passed": true
+  },
+  {
+   "step": "postgres down",
+   "check": "no answer is released",
+   "passed": true,
+   "status": 503
+  },
+  {
+   "step": "postgres down",
+   "check": "readiness fails, liveness does not",
+   "passed": true
+  },
+  {
+   "step": "postgres back",
+   "check": "the API recovers without a restart",
+   "passed": true,
+   "seconds": 0.3
+  },
+  {
+   "step": "postgres back",
+   "check": "ledger is valid",
+   "passed": true
+  },
+  {
+   "step": "API killed under load",
+   "check": "the kill hit running requests",
+   "passed": true,
+   "answered": 25,
+   "lost": 6,
+   "restart_seconds": 1.6
+  },
+  {
+   "step": "API killed under load",
+   "check": "answered requests replay the same decision",
+   "passed": true
+  },
+  {
+   "step": "API killed under load",
+   "check": "a lost request has one decision, or its key is still leased",
+   "passed": true,
+   "leased": 3
+  },
+  {
+   "step": "API killed under load",
+   "check": "no request was decided twice",
+   "passed": true
+  },
+  {
+   "step": "API killed under load",
+   "check": "ledger is valid",
+   "passed": true,
+   "events": 36
+  },
+  {
+   "step": "API killed during import",
+   "check": "the import did not finish",
+   "passed": true
+  },
+  {
+   "step": "API killed during import",
+   "check": "no part of the document was published",
+   "passed": true
+  },
+  {
+   "step": "API killed during import",
+   "check": "importing again works",
+   "passed": true,
+   "revision": 1
+  },
+  {
+   "step": "full restart",
+   "check": "ledger head and evidence are unchanged",
+   "passed": true
+  },
+  {
+   "step": "backup and restore",
+   "check": "the restored ledger is valid with the same head",
+   "passed": true,
+   "events": 39
+  }
+ ]
+}

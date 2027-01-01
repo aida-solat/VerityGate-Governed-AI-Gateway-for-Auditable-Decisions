@@ -1,21 +1,25 @@
 from fastapi import APIRouter, Depends, HTTPException
 
-from ..governance.policy import PolicyRegistry
 from ..schemas import DomainPolicy
-from .deps import get_policies
+from ..security.access import Permission
+from ..service import Gateway
+from .deps import RequestContext, authorize, get_gateway
 
 router = APIRouter(prefix="/policies", tags=["policies"])
+reader = authorize(Permission.policies)
 
 
 @router.get("", response_model=list[DomainPolicy])
-def list_policies(policies: PolicyRegistry = Depends(get_policies)) -> list[DomainPolicy]:
-    """Expose the loaded policy-as-code so the governance rules are auditable."""
-    return policies.all()
+def list_policies(ctx: RequestContext = Depends(reader),
+                  gateway: Gateway = Depends(get_gateway)) -> list[DomainPolicy]:
+    """Policies of the domains this tenant has."""
+    return [p for p in gateway.policies.all() if p.domain in ctx.principal.tenant.domains]
 
 
 @router.get("/{domain}", response_model=DomainPolicy)
-def get_policy(domain: str, policies: PolicyRegistry = Depends(get_policies)) -> DomainPolicy:
-    resolved = policies.resolve(domain)
-    if domain != "default" and resolved.domain == "default":
-        raise HTTPException(status_code=404, detail="no policy for domain; default applies")
-    return resolved
+def get_policy(domain: str, ctx: RequestContext = Depends(reader),
+               gateway: Gateway = Depends(get_gateway)) -> DomainPolicy:
+    policy = gateway.policies.find(domain)
+    if policy is None or domain not in ctx.principal.tenant.domains:
+        raise HTTPException(status_code=404, detail="no such domain")
+    return policy

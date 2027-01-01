@@ -98,7 +98,31 @@ resource "azurerm_container_app" "backend" {
 
       env {
         name  = "DATABASE_URL"
-        value = "postgresql+psycopg://veritygate:${var.db_password}@${azurerm_postgresql_flexible_server.main.fqdn}/veritygate?sslmode=require"
+        value = "postgresql+psycopg://veritygate_app:${var.app_db_password}@${azurerm_postgresql_flexible_server.main.fqdn}/veritygate?sslmode=require"
+      }
+      env {
+        name  = "DEPLOYMENT_PROFILE"
+        value = "shared"
+      }
+      env {
+        name  = "RETRIEVAL_BACKEND"
+        value = "postgres"
+      }
+      env {
+        name  = "MODELS_DIR"
+        value = "/models"
+      }
+      env {
+        name  = "AUTH_ISSUER"
+        value = var.auth_issuer
+      }
+      env {
+        name  = "AUTH_AUDIENCE"
+        value = var.auth_audience
+      }
+      env {
+        name  = "AUTH_JWKS_URL"
+        value = var.auth_jwks_url
       }
       env {
         name  = "REDIS_URL"
@@ -115,6 +139,12 @@ resource "azurerm_container_app" "backend" {
       env {
         name  = "ENVIRONMENT"
         value = "production"
+      }
+      # The API refuses to start in live mode until the operator also supplies
+      # OPENAI_API_KEY or ANTHROPIC_API_KEY, preferably as a Container App secret.
+      env {
+        name  = "PROVIDER_MODE"
+        value = "live"
       }
     }
   }

@@ -28,11 +28,11 @@ release notes unless you prefer to remain anonymous.
 
 ## Scope notes
 
-VerityGate ships with a deterministic, dependency-free mock provider so it runs
-without external keys. Real providers read API keys from the process environment or the git-ignored
-local `backend/.env` file. The database stores raw prompts and outputs. See
-the [threat model](docs/THREAT_MODEL.md) for the scope of ledger verification,
-reviewer identity and storage protections.
+The demo and integration profiles let anyone who can reach them become any
+synthetic user. Keep them on a trusted machine, with synthetic data. Use the
+shared profile for anything else. The [threat model](docs/THREAT_MODEL.md) lists
+what is defended, what is not, and what blocks real use. There has been no
+independent security review.
 
 ---
 

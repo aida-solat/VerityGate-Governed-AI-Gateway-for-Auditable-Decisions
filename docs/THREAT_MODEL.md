@@ -1,18 +1,39 @@
 # VerityGate threat model
 
-This reference application is designed for local evaluation with synthetic data. The dashboard calls the API, which reads its evidence in memory and writes decision records to SQLite or PostgreSQL. Redis can store allowed responses. Enabling external providers sends the prompt and any retrieved context to the selected provider.
+What the code defends against, how that was checked, and what remains. "Tested" means an automated test in this repository. No independent party has reviewed or attacked the system.
 
-## Controls and remaining work
+## Trust
 
-| Concern | Implemented behavior | Boundary or deployment requirement |
+- **Trusted:** the operator, the identity provider, the migration role, the signer and the policy files.
+- **Not trusted:** request contents, token headers, evidence text, model answers, cache contents and other tenants.
+- **Partly trusted:** the API's database role. It can add to a ledger but not change it.
+
+## Threats
+
+| Threat | Defense | Remaining risk |
 | --- | --- | --- |
-| Unsupported answers | Domain policies define score thresholds, required citations and banned phrases. The gate can warn, withhold or reject. | Heuristic similarity is a proxy for support. Measure false releases and unnecessary escalations on representative labeled cases. |
-| Model-based scoring | The optional judge supplies two scores. Citation checks and the gate run in application code. A malformed verdict triggers heuristic fallback. | Judge scores can affect release. Monitor the judge label and evaluate errors against reviewed examples. |
-| Reviewer identity | The application records a supplied name, action, time and note alongside the original gate. | The API has no authentication or role checks. Shared use needs authenticated identities and authorization on read and review operations. |
-| Audit integrity | The verifier recalculates input/output digests and checks the original gate chain and predecessor links. | Review fields, scores and raw evidence are outside verification. Independent checkpoints, serialized writes and protected retention are deployment work. |
-| Cached decisions | Only allowed results are cached, partitioned by policy and request settings. Each hit has its own ledger ID. | Define expiry, corpus invalidation, tenant isolation and access controls before using a shared changing knowledge base. |
-| Sensitive data | The mock demo runs locally with synthetic evidence. Environment files and local databases are ignored by Git. Container builds exclude local env files. | Raw prompts, evidence, outputs and reviewer notes persist in the database. Define redaction, retention, access, encryption and deletion policies for customer data. |
-| Cost and availability | Metrics expose request volume, completion cost estimates and latency. The default mock has zero provider cost. | Add budgets, rate and size limits, provider timeouts/retries appropriate to the workload, alerts and load testing. |
-| Network and supply chain | Compose publishes to loopback. Python dependencies are pinned and pnpm installs from a lockfile. CI runs tests and builds images. | Manage secrets, IAM, TLS, image scanning, patching and backup recovery for each deployed environment. |
+| Forged, expired or misdirected token | Asymmetric signatures, one issuer, strict audience, required times, configured keys. 21 kinds of bad token are tested. | Not tested with a real identity provider. A stolen token works until it expires: there is no revocation list, but deactivating the membership takes effect at once. |
+| Access to another tenant | Filters in code plus forced row-level security, tested by sending raw SQL as the API's role. Foreign IDs look like missing ones. | Someone who fully controls the API process can bind any tenant. The defense is against mistakes and injected SQL, not a compromised server. |
+| Claiming a role, tenant or lower risk | None of them is read from the request or the token. | |
+| Reviewer approves blindly, twice, or their own request | Opening is required and recorded. One review per decision. Own requests are refused. | Opening does not prove reading. Two colluding people can defeat this. |
+| Approval of something the policy forbids | Banned phrases, lost domains and withdrawn evidence are checked again at approval, also for corrections. | Phrase matching misses paraphrase and ignores negation. |
+| Unsupported or wrong answer | Evidence, citation and score checks. Policies can require a person. | Scores measure similarity, not truth. |
+| Instructions hidden in evidence | Evidence is delimited and labeled as untrusted. Answers still pass the gate. Models have no tools or permissions to misuse. | Prompt injection is not solved. It can change an answer or influence the optional judge. |
+| Restricted evidence reaching the wrong person | Clearance and group filters run before ranking, reranking and generation, in both channels. An answer can be read only by someone cleared for all of its evidence, including reviewers and requesters whose access was reduced later. | Document authors must classify correctly. |
+| Edited ledger | Hash chain and cross-check of every column and text. The API's role cannot update or delete events. | |
+| Rebuilt or truncated ledger | Signed checkpoints, verified by a separate program. | Events after the newest checkpoint. Checkpoints are only as independent as where the signer runs. A stolen retired key can backdate. False events are recorded faithfully. |
+| Poisoned or stolen cache | An entry must match its source decision in the same tenant. | Redis holds answers and evidence in plain text. Restrict access to it. |
+| Overload, or one tenant crowding out others | Body limits, rates, daily quota, concurrency shares, bounded queue. In the load test, the quiet tenant was never refused. | Its requests took about four times as long, because retrieval shares the CPU. Unauthenticated requests are not rate limited. |
+| Provider failure or runaway cost | Deadline, retry limits, breaker, quotas. Unknown costs are counted. | There is no spending cap in currency. |
+| Cross-site requests to the dashboard | HttpOnly, SameSite=Strict cookie and an Origin check. Only listed API paths are forwarded. | There is no content security policy. |
+| Vulnerable dependencies | On 1 January 2027 `pip-audit` and `pnpm audit --prod` reported none. | The lint toolchain had 29 advisories. It is not in the runtime image. Container base images were not scanned. |
+| Exposure of raw text | Logs and metrics were tested for prompts, tokens and tenant names. Raw text is in one table and can be erased per decision. | Backups keep erased text until they expire. Retention is not automated. Encryption at rest is up to the database. |
 
-Revisit these assumptions when introducing another tenant, a live provider, an authenticated reviewer population or multiple API replicas. See the [architecture](ARCHITECTURE.md) for what each ledger entry covers and the [security policy](../SECURITY.md) for private disclosure.
+## Blockers for real or regulated use
+
+1. An identity provider and its token lifetimes, tested.
+2. The signer and its key under separate administration, with protected storage.
+3. Retention, erasure and backup rules for prompts, answers and evidence.
+4. Evaluation on the domain's own labeled cases.
+5. Live provider accounts, contracts and data-residency decisions.
+6. An independent security review and load tests on the target infrastructure.

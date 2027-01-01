@@ -15,13 +15,16 @@ governance mindset the product itself embodies.
 ## Project layout
 
 ```
-backend/   FastAPI service (providers, RAG, evaluation, governance, ledger)
-frontend/  Next.js 14 dashboard (Radix UI + Tailwind)
+backend/       FastAPI service
+frontend/      Next.js dashboard (Radix UI + Tailwind)
+checkpointer/  External ledger signer. Shares no code with the backend.
+evaluation/    Frozen retrieval dataset and measured reports
+scripts/       Demo, smoke test, load test, failure drill, evaluation
 ```
 
 ## Local setup
 
-Follow the [project quickstart](README.md#run-locally) for the Python 3.11 micromamba environment and the Node.js 20/pnpm dashboard. Use the [demo walkthrough](docs/DEMO.md) to check a change that affects decisions or human review.
+Use Python 3.11 with `backend/requirements.txt`, and Node.js 20 with pnpm for the dashboard. `scripts/fetch_models.py` downloads the retrieval models. Use the [demo walkthrough](docs/DEMO.md) to check a change that affects decisions or human review.
 
 ## Before you open a pull request
 
@@ -31,14 +34,21 @@ Backend:
 
 ```bash
 cd backend
-micromamba run -n veritygate pytest -q
+pytest -q -rs
+python ../scripts/demo.py
 ```
+
+Without `TEST_POSTGRES_URL` and `TEST_REDIS_URL` the PostgreSQL and Redis tests
+are skipped, which includes everything about row-level security and persistent
+retrieval. CI sets both. Locally, use a superuser URL of an empty, disposable
+database with pgvector: its `public` schema is dropped, and a role
+`vg_test_app` is created.
 
 Frontend:
 
 ```bash
 cd frontend
-pnpm lint
+pnpm lint && pnpm exec tsc --noEmit
 pnpm build
 ```
 
@@ -48,6 +58,7 @@ pnpm build
 - [ ] No new lint or type errors.
 - [ ] Public behavior changes are reflected in the `README.md`.
 - [ ] Deterministic governance guarantees are preserved.
+- [ ] A new route declares its permission, and a new tenant table has row-level security.
 - [ ] Commit messages are clear and scoped.
 
 ## Commit style

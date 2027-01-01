@@ -16,3 +16,5 @@ banned_claims:
   - no risk
   - avoid KYC
   - bypass verification
+require_human_review:
+  - high

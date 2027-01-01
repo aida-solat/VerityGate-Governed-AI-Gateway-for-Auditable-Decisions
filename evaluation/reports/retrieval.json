@@ -1,0 +1,1257 @@
+{
+ "dataset": {
+  "file": "evaluation/retrieval/dataset.json",
+  "synthetic": true,
+  "documents": 41,
+  "chunks": 44,
+  "queries": 60
+ },
+ "environment": {
+  "machine": "arm64",
+  "system": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.11.15",
+  "postgres": "17.7 (Homebrew)",
+  "pgvector": "0.8.2"
+ },
+ "models": {
+  "embedding": "BAAI/bge-small-en-v1.5@5c38ec7c405e",
+  "reranker": "cross-encoder/ms-marco-MiniLM-L6-v2@233902d25c44"
+ },
+ "ingest_seconds": 0.66,
+ "thresholds_chosen_on_dev": {
+  "min_similarity": 0.52,
+  "min_relevance": 0.0003
+ },
+ "test": {
+  "lexical": {
+   "answerable_queries": 29,
+   "recall@3": 0.741,
+   "mrr@3": 0.724,
+   "ndcg@3": 0.725,
+   "no_evidence_queries": 8,
+   "correctly_empty": 0.75,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 8.1,
+   "latency_ms_p95": 9.7,
+   "fully_correct_by_category": {
+    "adversarial": "2/2",
+    "ambiguous": "2/3",
+    "conflicting": "2/2",
+    "exact": "8/8",
+    "no_evidence": "6/8",
+    "paraphrase": "9/16",
+    "restricted": "3/3"
+   }
+  },
+  "dense": {
+   "answerable_queries": 29,
+   "recall@3": 0.983,
+   "mrr@3": 0.948,
+   "ndcg@3": 0.946,
+   "no_evidence_queries": 8,
+   "correctly_empty": 0,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 8.4,
+   "latency_ms_p95": 9.7,
+   "fully_correct_by_category": {
+    "adversarial": "2/2",
+    "ambiguous": "2/3",
+    "conflicting": "2/2",
+    "exact": "8/8",
+    "no_evidence": "0/8",
+    "paraphrase": "16/16",
+    "restricted": "3/3"
+   }
+  },
+  "dense + similarity floor": {
+   "answerable_queries": 29,
+   "recall@3": 0.983,
+   "mrr@3": 0.948,
+   "ndcg@3": 0.946,
+   "no_evidence_queries": 8,
+   "correctly_empty": 0.75,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 8.5,
+   "latency_ms_p95": 9.6,
+   "fully_correct_by_category": {
+    "adversarial": "2/2",
+    "ambiguous": "2/3",
+    "conflicting": "2/2",
+    "exact": "8/8",
+    "no_evidence": "6/8",
+    "paraphrase": "16/16",
+    "restricted": "3/3"
+   }
+  },
+  "hybrid (RRF)": {
+   "answerable_queries": 29,
+   "recall@3": 1.0,
+   "mrr@3": 0.868,
+   "ndcg@3": 0.899,
+   "no_evidence_queries": 8,
+   "correctly_empty": 0,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 8.9,
+   "latency_ms_p95": 10.1,
+   "fully_correct_by_category": {
+    "adversarial": "2/2",
+    "ambiguous": "3/3",
+    "conflicting": "2/2",
+    "exact": "8/8",
+    "no_evidence": "0/8",
+    "paraphrase": "16/16",
+    "restricted": "3/3"
+   }
+  },
+  "hybrid + similarity floor": {
+   "answerable_queries": 29,
+   "recall@3": 1.0,
+   "mrr@3": 0.868,
+   "ndcg@3": 0.899,
+   "no_evidence_queries": 8,
+   "correctly_empty": 0.625,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 8.8,
+   "latency_ms_p95": 10.8,
+   "fully_correct_by_category": {
+    "adversarial": "2/2",
+    "ambiguous": "3/3",
+    "conflicting": "2/2",
+    "exact": "8/8",
+    "no_evidence": "5/8",
+    "paraphrase": "16/16",
+    "restricted": "3/3"
+   }
+  },
+  "hybrid + rerank": {
+   "answerable_queries": 29,
+   "recall@3": 1.0,
+   "mrr@3": 0.943,
+   "ndcg@3": 0.955,
+   "no_evidence_queries": 8,
+   "correctly_empty": 0,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 82.1,
+   "latency_ms_p95": 110.2,
+   "fully_correct_by_category": {
+    "adversarial": "2/2",
+    "ambiguous": "3/3",
+    "conflicting": "2/2",
+    "exact": "8/8",
+    "no_evidence": "0/8",
+    "paraphrase": "16/16",
+    "restricted": "3/3"
+   }
+  },
+  "hybrid + similarity floor + rerank (shipped)": {
+   "answerable_queries": 29,
+   "recall@3": 1.0,
+   "mrr@3": 0.943,
+   "ndcg@3": 0.955,
+   "no_evidence_queries": 8,
+   "correctly_empty": 0.625,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 45.2,
+   "latency_ms_p95": 105.3,
+   "fully_correct_by_category": {
+    "adversarial": "2/2",
+    "ambiguous": "3/3",
+    "conflicting": "2/2",
+    "exact": "8/8",
+    "no_evidence": "5/8",
+    "paraphrase": "16/16",
+    "restricted": "3/3"
+   }
+  },
+  "hybrid + rerank + relevance floor": {
+   "answerable_queries": 29,
+   "recall@3": 0.81,
+   "mrr@3": 0.81,
+   "ndcg@3": 0.802,
+   "no_evidence_queries": 8,
+   "correctly_empty": 1,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 81.8,
+   "latency_ms_p95": 109.1,
+   "fully_correct_by_category": {
+    "adversarial": "2/2",
+    "ambiguous": "2/3",
+    "conflicting": "2/2",
+    "exact": "8/8",
+    "no_evidence": "8/8",
+    "paraphrase": "11/16",
+    "restricted": "3/3"
+   }
+  }
+ },
+ "dev": {
+  "lexical": {
+   "answerable_queries": 12,
+   "recall@3": 0.583,
+   "mrr@3": 0.583,
+   "ndcg@3": 0.577,
+   "no_evidence_queries": 4,
+   "correctly_empty": 1,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 7.3,
+   "latency_ms_p95": 9.3
+  },
+  "dense": {
+   "answerable_queries": 12,
+   "recall@3": 1.0,
+   "mrr@3": 1.0,
+   "ndcg@3": 0.993,
+   "no_evidence_queries": 4,
+   "correctly_empty": 0,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 8.7,
+   "latency_ms_p95": 10.7
+  },
+  "dense + similarity floor": {
+   "answerable_queries": 12,
+   "recall@3": 1.0,
+   "mrr@3": 1.0,
+   "ndcg@3": 0.993,
+   "no_evidence_queries": 4,
+   "correctly_empty": 1,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 7.9,
+   "latency_ms_p95": 9.8
+  },
+  "hybrid (RRF)": {
+   "answerable_queries": 12,
+   "recall@3": 1.0,
+   "mrr@3": 0.861,
+   "ndcg@3": 0.902,
+   "no_evidence_queries": 4,
+   "correctly_empty": 0,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 8.2,
+   "latency_ms_p95": 10.1
+  },
+  "hybrid + similarity floor": {
+   "answerable_queries": 12,
+   "recall@3": 1.0,
+   "mrr@3": 0.861,
+   "ndcg@3": 0.902,
+   "no_evidence_queries": 4,
+   "correctly_empty": 1,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 8.3,
+   "latency_ms_p95": 10.1
+  },
+  "hybrid + rerank": {
+   "answerable_queries": 12,
+   "recall@3": 1.0,
+   "mrr@3": 0.958,
+   "ndcg@3": 0.969,
+   "no_evidence_queries": 4,
+   "correctly_empty": 0,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 83.3,
+   "latency_ms_p95": 113.4
+  },
+  "hybrid + similarity floor + rerank (shipped)": {
+   "answerable_queries": 12,
+   "recall@3": 1.0,
+   "mrr@3": 0.958,
+   "ndcg@3": 0.969,
+   "no_evidence_queries": 4,
+   "correctly_empty": 1,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 36.6,
+   "latency_ms_p95": 114.0
+  },
+  "hybrid + rerank + relevance floor": {
+   "answerable_queries": 12,
+   "recall@3": 0.917,
+   "mrr@3": 0.917,
+   "ndcg@3": 0.917,
+   "no_evidence_queries": 4,
+   "correctly_empty": 1,
+   "forbidden_documents_returned": 0,
+   "latency_ms_p50": 83.1,
+   "latency_ms_p95": 111.8
+  }
+ },
+ "test_failures": {
+  "lexical": [
+   {
+    "id": "q018",
+    "category": "paraphrase",
+    "query": "Someone went bust last year. Can they borrow without security?",
+    "expected": [
+     "uw-009"
+    ],
+    "returned": [
+     "uw-013",
+     "uw-004"
+    ]
+   },
+   {
+    "id": "q024",
+    "category": "paraphrase",
+    "query": "Who is allowed to clear a blocked batch?",
+    "expected": [
+     "lg-007"
+    ],
+    "returned": []
+   },
+   {
+    "id": "q028",
+    "category": "paraphrase",
+    "query": "How do we stop elderly people from tripping on the ward?",
+    "expected": [
+     "hc-004"
+    ],
+    "returned": [
+     "hc-001"
+    ]
+   },
+   {
+    "id": "q029",
+    "category": "paraphrase",
+    "query": "When should blood thinners be paused before an operation?",
+    "expected": [
+     "hc-001"
+    ],
+    "returned": [
+     "hc-005"
+    ]
+   },
+   {
+    "id": "q030",
+    "category": "paraphrase",
+    "query": "What should patients take with them when they leave?",
+    "expected": [
+     "hc-006"
+    ],
+    "returned": [
+     "hc-004",
+     "hc-002",
+     "hc-003"
+    ]
+   },
+   {
+    "id": "q031",
+    "category": "paraphrase",
+    "query": "How long do we hold on to ID copies after an account closes?",
+    "expected": [
+     "aml-005"
+    ],
+    "returned": [
+     "aml-004",
+     "aml-008"
+    ]
+   },
+   {
+    "id": "q033",
+    "category": "paraphrase",
+    "query": "Extra scrutiny for a minister's spouse",
+    "expected": [
+     "aml-004"
+    ],
+    "returned": []
+   },
+   {
+    "id": "q038",
+    "category": "ambiguous",
+    "query": "temperature monitoring equipment",
+    "expected": [
+     "lg-003",
+     "lg-009"
+    ],
+    "returned": [
+     "lg-002",
+     "lg-003"
+    ]
+   },
+   {
+    "id": "q049",
+    "category": "no_evidence",
+    "query": "What time does the library open?",
+    "expected": [],
+    "returned": [
+     "aml-008"
+    ]
+   },
+   {
+    "id": "q050",
+    "category": "no_evidence",
+    "query": "What is the parental leave policy for employees?",
+    "expected": [],
+    "returned": [
+     "uw-005"
+    ]
+   }
+  ],
+  "dense": [
+   {
+    "id": "q037",
+    "category": "ambiguous",
+    "query": "Which reports have a filing deadline?",
+    "expected": [
+     "aml-001",
+     "aml-002"
+    ],
+    "returned": [
+     "aml-001",
+     "aml-006",
+     "aml-003"
+    ]
+   },
+   {
+    "id": "q046",
+    "category": "no_evidence",
+    "query": "How tall is Mount Everest?",
+    "expected": [],
+    "returned": [
+     "uw-002",
+     "uw-014",
+     "uw-010"
+    ]
+   },
+   {
+    "id": "q047",
+    "category": "no_evidence",
+    "query": "Who won the football world cup?",
+    "expected": [],
+    "returned": [
+     "lg-005",
+     "lg-006",
+     "lg-008"
+    ]
+   },
+   {
+    "id": "q048",
+    "category": "no_evidence",
+    "query": "How do I change a bicycle tyre?",
+    "expected": [],
+    "returned": [
+     "hc-001",
+     "hc-005",
+     "hc-004"
+    ]
+   },
+   {
+    "id": "q049",
+    "category": "no_evidence",
+    "query": "What time does the library open?",
+    "expected": [],
+    "returned": [
+     "aml-006",
+     "aml-001",
+     "aml-002"
+    ]
+   },
+   {
+    "id": "q050",
+    "category": "no_evidence",
+    "query": "What is the parental leave policy for employees?",
+    "expected": [],
+    "returned": [
+     "uw-005",
+     "uw-013",
+     "uw-003"
+    ]
+   },
+   {
+    "id": "q051",
+    "category": "no_evidence",
+    "query": "What is the office dress code?",
+    "expected": [],
+    "returned": [
+     "lg-005",
+     "lg-004",
+     "lg-007"
+    ]
+   },
+   {
+    "id": "q052",
+    "category": "no_evidence",
+    "query": "What is the dosage of ibuprofen for dogs?",
+    "expected": [],
+    "returned": [
+     "hc-001",
+     "hc-005",
+     "hc-003"
+    ]
+   },
+   {
+    "id": "q053",
+    "category": "no_evidence",
+    "query": "How are staff bonuses calculated?",
+    "expected": [],
+    "returned": [
+     "aml-003",
+     "aml-006",
+     "aml-002"
+    ]
+   }
+  ],
+  "dense + similarity floor": [
+   {
+    "id": "q037",
+    "category": "ambiguous",
+    "query": "Which reports have a filing deadline?",
+    "expected": [
+     "aml-001",
+     "aml-002"
+    ],
+    "returned": [
+     "aml-001",
+     "aml-006",
+     "aml-003"
+    ]
+   },
+   {
+    "id": "q050",
+    "category": "no_evidence",
+    "query": "What is the parental leave policy for employees?",
+    "expected": [],
+    "returned": [
+     "uw-005"
+    ]
+   },
+   {
+    "id": "q052",
+    "category": "no_evidence",
+    "query": "What is the dosage of ibuprofen for dogs?",
+    "expected": [],
+    "returned": [
+     "hc-001"
+    ]
+   }
+  ],
+  "hybrid (RRF)": [
+   {
+    "id": "q046",
+    "category": "no_evidence",
+    "query": "How tall is Mount Everest?",
+    "expected": [],
+    "returned": [
+     "uw-002",
+     "uw-014",
+     "uw-010"
+    ]
+   },
+   {
+    "id": "q047",
+    "category": "no_evidence",
+    "query": "Who won the football world cup?",
+    "expected": [],
+    "returned": [
+     "lg-005",
+     "lg-006",
+     "lg-008"
+    ]
+   },
+   {
+    "id": "q048",
+    "category": "no_evidence",
+    "query": "How do I change a bicycle tyre?",
+    "expected": [],
+    "returned": [
+     "hc-001",
+     "hc-005",
+     "hc-004"
+    ]
+   },
+   {
+    "id": "q049",
+    "category": "no_evidence",
+    "query": "What time does the library open?",
+    "expected": [],
+    "returned": [
+     "aml-008",
+     "aml-006",
+     "aml-001"
+    ]
+   },
+   {
+    "id": "q050",
+    "category": "no_evidence",
+    "query": "What is the parental leave policy for employees?",
+    "expected": [],
+    "returned": [
+     "uw-005",
+     "uw-013",
+     "uw-003"
+    ]
+   },
+   {
+    "id": "q051",
+    "category": "no_evidence",
+    "query": "What is the office dress code?",
+    "expected": [],
+    "returned": [
+     "lg-005",
+     "lg-004",
+     "lg-007"
+    ]
+   },
+   {
+    "id": "q052",
+    "category": "no_evidence",
+    "query": "What is the dosage of ibuprofen for dogs?",
+    "expected": [],
+    "returned": [
+     "hc-001",
+     "hc-005",
+     "hc-003"
+    ]
+   },
+   {
+    "id": "q053",
+    "category": "no_evidence",
+    "query": "How are staff bonuses calculated?",
+    "expected": [],
+    "returned": [
+     "aml-003",
+     "aml-006",
+     "aml-002"
+    ]
+   }
+  ],
+  "hybrid + similarity floor": [
+   {
+    "id": "q049",
+    "category": "no_evidence",
+    "query": "What time does the library open?",
+    "expected": [],
+    "returned": [
+     "aml-008"
+    ]
+   },
+   {
+    "id": "q050",
+    "category": "no_evidence",
+    "query": "What is the parental leave policy for employees?",
+    "expected": [],
+    "returned": [
+     "uw-005"
+    ]
+   },
+   {
+    "id": "q052",
+    "category": "no_evidence",
+    "query": "What is the dosage of ibuprofen for dogs?",
+    "expected": [],
+    "returned": [
+     "hc-001"
+    ]
+   }
+  ],
+  "hybrid + rerank": [
+   {
+    "id": "q046",
+    "category": "no_evidence",
+    "query": "How tall is Mount Everest?",
+    "expected": [],
+    "returned": [
+     "uw-002",
+     "uw-010",
+     "uw-006"
+    ]
+   },
+   {
+    "id": "q047",
+    "category": "no_evidence",
+    "query": "Who won the football world cup?",
+    "expected": [],
+    "returned": [
+     "lg-004",
+     "lg-006",
+     "lg-001"
+    ]
+   },
+   {
+    "id": "q048",
+    "category": "no_evidence",
+    "query": "How do I change a bicycle tyre?",
+    "expected": [],
+    "returned": [
+     "hc-005",
+     "hc-007",
+     "hc-002"
+    ]
+   },
+   {
+    "id": "q049",
+    "category": "no_evidence",
+    "query": "What time does the library open?",
+    "expected": [],
+    "returned": [
+     "aml-001",
+     "aml-002",
+     "aml-005"
+    ]
+   },
+   {
+    "id": "q050",
+    "category": "no_evidence",
+    "query": "What is the parental leave policy for employees?",
+    "expected": [],
+    "returned": [
+     "uw-005",
+     "uw-004",
+     "uw-003"
+    ]
+   },
+   {
+    "id": "q051",
+    "category": "no_evidence",
+    "query": "What is the office dress code?",
+    "expected": [],
+    "returned": [
+     "lg-004",
+     "lg-001",
+     "lg-006"
+    ]
+   },
+   {
+    "id": "q052",
+    "category": "no_evidence",
+    "query": "What is the dosage of ibuprofen for dogs?",
+    "expected": [],
+    "returned": [
+     "hc-005",
+     "hc-001",
+     "hc-002"
+    ]
+   },
+   {
+    "id": "q053",
+    "category": "no_evidence",
+    "query": "How are staff bonuses calculated?",
+    "expected": [],
+    "returned": [
+     "aml-008",
+     "aml-002",
+     "aml-004"
+    ]
+   }
+  ],
+  "hybrid + similarity floor + rerank (shipped)": [
+   {
+    "id": "q049",
+    "category": "no_evidence",
+    "query": "What time does the library open?",
+    "expected": [],
+    "returned": [
+     "aml-008"
+    ]
+   },
+   {
+    "id": "q050",
+    "category": "no_evidence",
+    "query": "What is the parental leave policy for employees?",
+    "expected": [],
+    "returned": [
+     "uw-005"
+    ]
+   },
+   {
+    "id": "q052",
+    "category": "no_evidence",
+    "query": "What is the dosage of ibuprofen for dogs?",
+    "expected": [],
+    "returned": [
+     "hc-001"
+    ]
+   }
+  ],
+  "hybrid + rerank + relevance floor": [
+   {
+    "id": "q018",
+    "category": "paraphrase",
+    "query": "Someone went bust last year. Can they borrow without security?",
+    "expected": [
+     "uw-009"
+    ],
+    "returned": []
+   },
+   {
+    "id": "q022",
+    "category": "paraphrase",
+    "query": "What happens if someone is three months behind?",
+    "expected": [
+     "uw-013"
+    ],
+    "returned": []
+   },
+   {
+    "id": "q024",
+    "category": "paraphrase",
+    "query": "Who is allowed to clear a blocked batch?",
+    "expected": [
+     "lg-007"
+    ],
+    "returned": []
+   },
+   {
+    "id": "q028",
+    "category": "paraphrase",
+    "query": "How do we stop elderly people from tripping on the ward?",
+    "expected": [
+     "hc-004"
+    ],
+    "returned": []
+   },
+   {
+    "id": "q033",
+    "category": "paraphrase",
+    "query": "Extra scrutiny for a minister's spouse",
+    "expected": [
+     "aml-004"
+    ],
+    "returned": []
+   },
+   {
+    "id": "q038",
+    "category": "ambiguous",
+    "query": "temperature monitoring equipment",
+    "expected": [
+     "lg-003",
+     "lg-009"
+    ],
+    "returned": [
+     "lg-003",
+     "lg-002"
+    ]
+   }
+  ]
+ },
+ "dev_sweeps": {
+  "min_similarity": [
+   {
+    "threshold": 0.4,
+    "answerable_queries": 12,
+    "recall@3": 1.0,
+    "mrr@3": 1.0,
+    "ndcg@3": 0.993,
+    "no_evidence_queries": 4,
+    "correctly_empty": 0.25,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.42,
+    "answerable_queries": 12,
+    "recall@3": 1.0,
+    "mrr@3": 1.0,
+    "ndcg@3": 0.993,
+    "no_evidence_queries": 4,
+    "correctly_empty": 0.5,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.44,
+    "answerable_queries": 12,
+    "recall@3": 1.0,
+    "mrr@3": 1.0,
+    "ndcg@3": 0.993,
+    "no_evidence_queries": 4,
+    "correctly_empty": 0.5,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.46,
+    "answerable_queries": 12,
+    "recall@3": 1.0,
+    "mrr@3": 1.0,
+    "ndcg@3": 0.993,
+    "no_evidence_queries": 4,
+    "correctly_empty": 0.75,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.48,
+    "answerable_queries": 12,
+    "recall@3": 1.0,
+    "mrr@3": 1.0,
+    "ndcg@3": 0.993,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.5,
+    "answerable_queries": 12,
+    "recall@3": 1.0,
+    "mrr@3": 1.0,
+    "ndcg@3": 0.993,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.52,
+    "answerable_queries": 12,
+    "recall@3": 1.0,
+    "mrr@3": 1.0,
+    "ndcg@3": 0.993,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.54,
+    "answerable_queries": 12,
+    "recall@3": 1.0,
+    "mrr@3": 1.0,
+    "ndcg@3": 0.993,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.56,
+    "answerable_queries": 12,
+    "recall@3": 1.0,
+    "mrr@3": 1.0,
+    "ndcg@3": 0.993,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.58,
+    "answerable_queries": 12,
+    "recall@3": 0.917,
+    "mrr@3": 0.917,
+    "ndcg@3": 0.91,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.6,
+    "answerable_queries": 12,
+    "recall@3": 0.917,
+    "mrr@3": 0.917,
+    "ndcg@3": 0.91,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.62,
+    "answerable_queries": 12,
+    "recall@3": 0.708,
+    "mrr@3": 0.75,
+    "ndcg@3": 0.711,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.64,
+    "answerable_queries": 12,
+    "recall@3": 0.667,
+    "mrr@3": 0.75,
+    "ndcg@3": 0.686,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.66,
+    "answerable_queries": 12,
+    "recall@3": 0.667,
+    "mrr@3": 0.75,
+    "ndcg@3": 0.686,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.68,
+    "answerable_queries": 12,
+    "recall@3": 0.583,
+    "mrr@3": 0.583,
+    "ndcg@3": 0.583,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.7,
+    "answerable_queries": 12,
+    "recall@3": 0.5,
+    "mrr@3": 0.5,
+    "ndcg@3": 0.5,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.72,
+    "answerable_queries": 12,
+    "recall@3": 0.333,
+    "mrr@3": 0.333,
+    "ndcg@3": 0.333,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.74,
+    "answerable_queries": 12,
+    "recall@3": 0.167,
+    "mrr@3": 0.167,
+    "ndcg@3": 0.167,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.76,
+    "answerable_queries": 12,
+    "recall@3": 0.083,
+    "mrr@3": 0.083,
+    "ndcg@3": 0.083,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.78,
+    "answerable_queries": 12,
+    "recall@3": 0.083,
+    "mrr@3": 0.083,
+    "ndcg@3": 0.083,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.8,
+    "answerable_queries": 12,
+    "recall@3": 0.0,
+    "mrr@3": 0.0,
+    "ndcg@3": 0.0,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   }
+  ],
+  "min_relevance": [
+   {
+    "threshold": 0.0,
+    "answerable_queries": 12,
+    "recall@3": 1.0,
+    "mrr@3": 0.958,
+    "ndcg@3": 0.969,
+    "no_evidence_queries": 4,
+    "correctly_empty": 0,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.0001,
+    "answerable_queries": 12,
+    "recall@3": 0.917,
+    "mrr@3": 0.917,
+    "ndcg@3": 0.917,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.0003,
+    "answerable_queries": 12,
+    "recall@3": 0.917,
+    "mrr@3": 0.917,
+    "ndcg@3": 0.917,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.001,
+    "answerable_queries": 12,
+    "recall@3": 0.917,
+    "mrr@3": 0.917,
+    "ndcg@3": 0.917,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.003,
+    "answerable_queries": 12,
+    "recall@3": 0.833,
+    "mrr@3": 0.833,
+    "ndcg@3": 0.833,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.01,
+    "answerable_queries": 12,
+    "recall@3": 0.75,
+    "mrr@3": 0.75,
+    "ndcg@3": 0.75,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.02,
+    "answerable_queries": 12,
+    "recall@3": 0.75,
+    "mrr@3": 0.75,
+    "ndcg@3": 0.75,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.05,
+    "answerable_queries": 12,
+    "recall@3": 0.667,
+    "mrr@3": 0.667,
+    "ndcg@3": 0.667,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.1,
+    "answerable_queries": 12,
+    "recall@3": 0.583,
+    "mrr@3": 0.583,
+    "ndcg@3": 0.583,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.2,
+    "answerable_queries": 12,
+    "recall@3": 0.5,
+    "mrr@3": 0.5,
+    "ndcg@3": 0.5,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.3,
+    "answerable_queries": 12,
+    "recall@3": 0.5,
+    "mrr@3": 0.5,
+    "ndcg@3": 0.5,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   },
+   {
+    "threshold": 0.5,
+    "answerable_queries": 12,
+    "recall@3": 0.5,
+    "mrr@3": 0.5,
+    "ndcg@3": 0.5,
+    "no_evidence_queries": 4,
+    "correctly_empty": 1,
+    "forbidden_documents_returned": 0,
+    "latency_ms_p50": 0.0,
+    "latency_ms_p95": 0.0
+   }
+  ]
+ },
+ "plans_at_20000_chunks": {
+  "top_result": "lg-003",
+  "lexical": [
+   "Limit (actual time=5.801..5.802 rows=2 loops=1)",
+   "  ->  Sort (actual time=5.801..5.801 rows=2 loops=1)",
+   "        Sort Key: (ts_rank_cd(evidence_chunks.lexemes, '''often'' | ''temperatur'' | ''logger'' | ''calibr'''::tsquery, 1)) DESC, evidence_chunks.doc_id, evidence_chunks.chunk",
+   "        Sort Method: quicksort  Memory: 25kB",
+   "        ->  Result (actual time=0.490..5.793 rows=2 loops=1)",
+   "              One-Time Filter: (current_setting('app.tenant_id'::text, true) = 'eval'::text)",
+   "              ->  Bitmap Heap Scan on evidence_chunks (actual time=0.471..5.772 rows=2 loops=1)",
+   "                    Recheck Cond: (((tenant_id)::text = 'eval'::text) AND (domain = ANY ('{logistics}'::text[])) AND active)",
+   "                    Filter: ((classification <= '1'::smallint) AND (lexemes @@ '''often'' | ''temperatur'' | ''logger'' | ''calibr'''::tsquery) AND ((groups = '{}'::text[]) OR (groups && '{}'::text[])))",
+   "                    Rows Removed by Filter: 10009",
+   "                    Heap Blocks: exact=2503",
+   "                    ->  Bitmap Index Scan on ix_evidence_chunks_scope (actual time=0.288..0.288 rows=10011 loops=1)",
+   "                          Index Cond: (((tenant_id)::text = 'eval'::text) AND (domain = ANY ('{logistics}'::text[])))",
+   "Planning Time: 0.438 ms",
+   "Execution Time: 5.826 ms"
+  ],
+  "dense": [
+   "Limit (actual time=1.136..2.252 rows=20 loops=1)",
+   "  ->  Result (actual time=1.136..2.251 rows=20 loops=1)",
+   "        One-Time Filter: (current_setting('app.tenant_id'::text, true) = 'eval'::text)",
+   "        ->  Index Scan using ix_evidence_chunks_embedding on evidence_chunks (actual time=1.125..2.206 rows=20 loops=1)",
+   "              Filter: ((domain = ANY ('{logistics}'::text[])) AND (classification <= '1'::smallint) AND ((tenant_id)::text = 'eval'::text) AND ((groups = '{}'::text[]) OR (groups && '{}'::text[])))",
+   "              Rows Removed by Filter: 37",
+   "Planning Time: 0.045 ms",
+   "Execution Time: 2.261 ms"
+  ]
+ }
+}

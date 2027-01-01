@@ -1,68 +1,77 @@
 # Running and deploying VerityGate
 
-For a screen-share demo, use the [two-process quickstart](../README.md#run-locally). It runs with SQLite and an in-memory cache. Compose adds PostgreSQL, Redis and observability. The Terraform directories describe optional backend infrastructure for AWS and Azure.
+## Offline demo
 
-## Local Compose stack
+`python scripts/demo.py` needs only the Python packages. `python scripts/demo.py serve` starts the API for the dashboard on port 8019. See the [demo guide](DEMO.md).
 
-From the repository root, with Docker running:
+## Full stack with Compose
 
 ```bash
-docker compose up -d --build
-docker compose ps
-curl -fsS http://127.0.0.1:3009/api/health
-curl -fsS http://127.0.0.1:8009/ledger/verify
+python3 scripts/fetch_models.py
+docker compose up -d --build --wait
+python3 scripts/smoke.py http://127.0.0.1:3010
 ```
 
-| Service | Local address | What to check |
+| Service | Address | Variable |
 | --- | --- | --- |
-| Dashboard | [Port 3009](http://127.0.0.1:3009/) | The header shows the ledger verification result. |
-| API | [Port 8009](http://127.0.0.1:8009/docs) | Interactive endpoint schemas and requests. |
-| PostgreSQL / Redis | `127.0.0.1:5432` / `127.0.0.1:6379` | Compose waits for both health checks before starting the API. |
-| Prometheus | [Targets](http://127.0.0.1:9090/targets) | The backend exposes application metrics at `/metrics`. |
-| Grafana | [Governance Overview](http://127.0.0.1:3000/d/veritygate-overview/) | Provisioned dashboard. Run several completions to populate the charts. |
-| OpenTelemetry Collector | `4317` gRPC, `4318` HTTP, `8888` metrics | Backend spans are exported to the collector log. |
+| Dashboard | http://127.0.0.1:3010 | `VG_DASHBOARD_PORT` |
+| API and its documentation | http://127.0.0.1:8010/docs | `VG_API_PORT` |
+| PostgreSQL, Redis | 5442, 6389 | `VG_POSTGRES_PORT`, `VG_REDIS_PORT` |
+| Prometheus, Grafana | 9091, 3011, with `--profile observability` | `VG_PROMETHEUS_PORT`, `VG_GRAFANA_PORT` |
 
-The Compose port mappings bind to loopback. Grafana allows anonymous viewing and has local admin credentials `admin/admin`. Local PostgreSQL data persists in the `pg_data` named volume. Stop the stack with `docker compose down` to preserve the ledger. The two-process SQLite ledger and the Compose PostgreSQL ledger are independent.
+Everything binds to loopback. A `migrate` container creates the schema as the owner and exits. The API connects with fewer rights. Set `OTEL_ENABLED=true` to send traces to the collector.
 
-If a port is already in use, stop the conflicting demo process or change the **host** port in Compose. Keep the service ports and internal hostnames intact. If the page loads but the API panel fails, check `/api/health` through the dashboard, then inspect `docker compose logs backend frontend`.
+`docker compose down` keeps the data. Adding `-v` deletes the database: see [resetting the demo](DEMO.md#optional-reset-the-demo) first. Use `docker compose -p NAME` for a second, separate stack.
 
-## Runtime configuration
+## Shared deployment
 
-For a native run, start in `backend/` so the app can read `backend/.env`. Copy the [example environment](../backend/.env.example) if overrides are needed. For Compose, set overrides on the backend service.
+Set `DEPLOYMENT_PROFILE=shared`. The [runbook](RUNBOOK.md) has the steps. You need:
 
-| Setting | Default and behavior |
-| --- | --- |
-| `DATABASE_URL` | Local SQLite file. Compose uses a `postgresql+psycopg` connection. |
-| `REDIS_URL` | Empty selects in-memory caching. Compose uses `redis://redis:6379/0`. |
-| `ROUTING_STRATEGY` | `risk`. Other options are `cost`, `latency` and `quality`. |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Empty by default. Setting a key registers that provider. Verify account access to the configured model before using it. |
-| `USE_LLM_JUDGE` | False. When enabled, the chosen provider scores the output if it can return a usable verdict. |
-| `CACHE_SIMILARITY_THRESHOLD` | 0.92 within the effective governance scope. |
-| `OTEL_ENABLED`, `OTEL_EXPORTER_ENDPOINT` | Tracing is off in native development. Compose uses the collector on port 4317. |
-| `BACKEND_URL` | Frontend proxy target. Local development defaults to `http://127.0.0.1:8009`. Production builds capture the rewrite destination at build time. Compose passes `http://backend:8009` as a build argument. Rebuild the frontend image when changing it. |
+- PostgreSQL 16 or later with pgvector 0.8 or later, and separate owner and API roles
+- Redis
+- an OpenID Connect provider that signs access tokens with an asymmetric key, for the audience `AUTH_AUDIENCE`
+- TLS in front of the API and the dashboard
+- the model files, mounted read-only
+- provider keys from a secret store
 
-Thresholds and banned phrases for bundled domains live in [policy YAML](../backend/app/governance/policies). Restart the backend after editing these files. The `MIN_*` environment settings supply a baseline only if the default YAML policy is absent.
+The dashboard has no login of its own outside the demo. Put an identity-aware proxy in front of it that adds the `Authorization` header. This has not been tested with a real one.
+
+## Settings
+
+The [example file](../backend/.env.example) lists every common setting. The API reads the environment and `backend/.env`.
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `DEPLOYMENT_PROFILE` | `demo` | `demo`, `integration` or `shared` |
+| `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_JWKS_URL`, `AUTH_ALGORITHMS` | | Required without the demo issuer. `AUTH_JWKS_FILE` is an alternative to the URL. |
+| `PROVIDER_MODE` | `mock` | `live` needs a provider key |
+| `RETRIEVAL_BACKEND`, `MODELS_DIR`, `RERANKER_ENABLED` | `reference`, `../.models`, true | `postgres` outside the demo |
+| `REDIS_URL`, `DEPLOYMENT_ID` | empty, `local` | The ID keeps deployments on one Redis apart |
+| `REQUEST_DEADLINE_SECONDS` | 90 | The whole request |
+| `PROVIDER_TIMEOUT_SECONDS`, `PROVIDER_MAX_RETRIES`, `PROVIDER_DEADLINE_SECONDS` | 30, 1, 60 | Per attempt, per provider, per stage |
+| `PROVIDER_FAILOVER` | false | Limited to approved providers |
+| `BREAKER_THRESHOLD`, `BREAKER_COOLDOWN_SECONDS` | 5, 30 | Per provider and model |
+| `MAX_CONCURRENT_COMPLETIONS`, `MAX_QUEUED_COMPLETIONS` | 16, 32 | Per process. Tenant limits are in the tenant's configuration. |
+| `USE_LLM_JUDGE`, `JUDGE_PROVIDER` | false | An empty judge provider means the generating provider judges itself |
+| `CACHE_TTL_SECONDS` | 3600 | |
+| `CHECKPOINT_DIR`, `CHECKPOINT_MAX_AGE_SECONDS` | empty, 0 | See the runbook |
+| `METRICS_TOKEN` | empty | Bearer token for `/metrics`, which is absent without it |
+| `CORS_ALLOW_ORIGINS` | empty | The dashboard does not need it |
+
+The dashboard reads `BACKEND_URL` and `DEMO_LOGIN` when it starts.
+
+## Upgrading an existing ledger
+
+1. Stop every process that uses the database and back it up. For SQLite: `sqlite3 veritygate.db ".backup 'backup.db'"`.
+2. Run `python -m app.migrate`. It adds tables and columns, and changes no existing record. In the demo profile the API does this itself when it starts.
+3. Run `python -m app.admin verify-legacy` and keep the output, including the archive digest.
+
+Old records stay a separate, read-only archive. They are not assigned to a tenant, because nothing in them says whose they are. There is no automatic downgrade, but v1.2.1 ignores the new tables. Records it writes after the upgrade are outside the new ledgers.
 
 ## Cloud templates
 
-| Target | Included | Operator-supplied prerequisites |
-| --- | --- | --- |
-| [AWS](../infra/aws) | ECS/Fargate backend, HTTP ALB, VPC, RDS PostgreSQL, ElastiCache and CloudWatch | Existing S3 state bucket and backend image in ECR, `ecr_repo_url`, `db_password`, ingress TLS, access controls and a reachable telemetry endpoint |
-| [Azure](../infra/azure) | Backend Container App, PostgreSQL Flexible Server, Redis and Log Analytics | Existing Azure state storage and backend image in ACR, subscription selection, `acr_login_server`, `db_password`, registry pull identity, database connectivity and a reachable telemetry endpoint |
+[AWS](../infra/aws) and [Azure](../infra/azure) describe the API with PostgreSQL, Redis and logs, for the `shared` profile. They pass `terraform validate`. They have not been applied, and they still need TLS, a secret store instead of plain environment values, the model files in the image, a migration step, provider keys and the signer.
 
-Both templates provision the API. Host the dashboard separately and build it with the API's reachable address. Update sample resource names, set up private secrets and state access, and use one backend worker for the current ledger implementation. The Azure `backend_url` output already includes `https://`. The AWS `alb_dns` output is a hostname.
+## CI
 
-To check the templates locally without opening remote state or creating resources, run these commands from either Terraform directory:
-
-```bash
-terraform init -backend=false -lockfile=readonly
-terraform validate
-```
-
-For an actual environment, configure its state backend and variables, run a separate initialization and review the plan with the deployment owner. The [threat model](THREAT_MODEL.md) lists controls still required for shared or regulated data.
-
-## CI and observability
-
-The [GitHub Actions workflow](../.github/workflows/ci.yml) runs backend tests and frontend lint/build. Successful pushes to `main` publish backend and frontend images to GHCR with the commit SHA and `latest` tags. Cloud deployment is a separate operator action.
-
-Prometheus scrapes request counts, gate outcomes, failed checks, cache hits, estimated completion cost and a latency histogram. Review actions have separate outcome labels. Grafana reads Prometheus. The local collector logs traces, and a production trace store requires a configured exporter.
+[CI](../.github/workflows/ci.yml) runs the tests on PostgreSQL with pgvector and Redis with the real models, both demos, frontend checks and the Compose stack. Images are published only from `main`.

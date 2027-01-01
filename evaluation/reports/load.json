@@ -1,0 +1,214 @@
+{
+ "scenarios": {
+  "retrieval, 1 client": {
+   "clients": 1,
+   "samples": 109,
+   "seconds": 6.0,
+   "requests_per_second": 18.1,
+   "answered_per_second": 18.1,
+   "p50_ms": 55.0,
+   "p95_ms": 58.6,
+   "p99_ms": 72.8,
+   "answered_p95_ms": 58.6,
+   "status_codes": {
+    "200": 109
+   },
+   "errors": {},
+   "cached": 0,
+   "gate": {
+    "warned": 109
+   },
+   "stage_median_ms": {
+    "cache": 0.3,
+    "retrieval": 33.7,
+    "generation": 13.0,
+    "evaluation": 0.5,
+    "ledger": 3.8,
+    "queue": 0.0,
+    "total": 52.8
+   }
+  },
+  "retrieval, 8 clients": {
+   "clients": 8,
+   "samples": 408,
+   "seconds": 6.1,
+   "requests_per_second": 67.4,
+   "answered_per_second": 67.4,
+   "p50_ms": 118.2,
+   "p95_ms": 161.8,
+   "p99_ms": 175.6,
+   "answered_p95_ms": 161.8,
+   "status_codes": {
+    "200": 408
+   },
+   "errors": {},
+   "cached": 0,
+   "gate": {
+    "allowed": 211,
+    "warned": 197
+   },
+   "stage_median_ms": {
+    "cache": 1.5,
+    "retrieval": 65.0,
+    "generation": 15.3,
+    "evaluation": 0.9,
+    "ledger": 11.5,
+    "queue": 0.0,
+    "total": 106.9
+   }
+  },
+  "cached answer, 8 clients": {
+   "clients": 8,
+   "samples": 2614,
+   "seconds": 6.0,
+   "requests_per_second": 434.8,
+   "answered_per_second": 434.8,
+   "p50_ms": 17.7,
+   "p95_ms": 21.6,
+   "p99_ms": 34.5,
+   "answered_p95_ms": 21.6,
+   "status_codes": {
+    "200": 2614
+   },
+   "errors": {},
+   "cached": 2606,
+   "gate": {
+    "allowed": 2614
+   },
+   "stage_median_ms": {
+    "cache": 3.3,
+    "retrieval": 50.1,
+    "generation": 12.7,
+    "evaluation": 0.7,
+    "ledger": 5.6,
+    "queue": 0.0,
+    "total": 12.5
+   }
+  },
+  "no retrieval, 8 clients": {
+   "clients": 8,
+   "samples": 1733,
+   "seconds": 6.0,
+   "requests_per_second": 287.6,
+   "answered_per_second": 287.6,
+   "p50_ms": 28.2,
+   "p95_ms": 37.4,
+   "p99_ms": 45.7,
+   "answered_p95_ms": 37.4,
+   "status_codes": {
+    "200": 1733
+   },
+   "errors": {},
+   "cached": 0,
+   "gate": {
+    "needs_review": 1733
+   },
+   "stage_median_ms": {
+    "cache": 0.5,
+    "generation": 11.8,
+    "evaluation": 0.1,
+    "ledger": 6.9,
+    "queue": 0.0,
+    "total": 22.5
+   }
+  },
+  "provider outage, 8 clients": {
+   "clients": 8,
+   "samples": 189,
+   "seconds": 6.3,
+   "requests_per_second": 30.1,
+   "answered_per_second": 0.0,
+   "p50_ms": 257.2,
+   "p95_ms": 322.0,
+   "p99_ms": 360.1,
+   "answered_p95_ms": null,
+   "status_codes": {
+    "503": 189
+   },
+   "errors": {
+    "provider_failure": 189
+   },
+   "cached": 0,
+   "gate": {},
+   "stage_median_ms": {}
+  },
+  "overload: 80 clients of one tenant": {
+   "clients": 80,
+   "samples": 1451,
+   "seconds": 6.5,
+   "requests_per_second": 223.1,
+   "answered_per_second": 43.0,
+   "p50_ms": 251.3,
+   "p95_ms": 1116.3,
+   "p99_ms": 1415.7,
+   "answered_p95_ms": 1431.4,
+   "status_codes": {
+    "200": 280,
+    "503": 1171
+   },
+   "errors": {
+    "queue_full": 1171
+   },
+   "cached": 0,
+   "gate": {
+    "warned": 280
+   },
+   "stage_median_ms": {
+    "cache": 4.1,
+    "retrieval": 173.4,
+    "generation": 24.8,
+    "evaluation": 1.4,
+    "ledger": 59.3,
+    "queue": 250.2,
+    "total": 548.5
+   }
+  },
+  "overload: 1 client of the other tenant": {
+   "clients": 1,
+   "samples": 20,
+   "seconds": 4.2,
+   "requests_per_second": 4.7,
+   "answered_per_second": 4.7,
+   "p50_ms": 208.5,
+   "p95_ms": 375.5,
+   "p99_ms": 375.5,
+   "answered_p95_ms": 375.5,
+   "status_codes": {
+    "200": 20
+   },
+   "errors": {},
+   "cached": 0,
+   "gate": {
+    "allowed": 20
+   },
+   "stage_median_ms": {
+    "cache": 1.7,
+    "retrieval": 141.2,
+    "generation": 17.1,
+    "evaluation": 0.9,
+    "ledger": 14.1,
+    "queue": 0.0,
+    "total": 194.7
+   }
+  }
+ },
+ "invariants": {
+  "every_ledger_is_valid": true,
+  "every_answer_is_recorded_exactly_once": true,
+  "overload_is_refused_not_failed": true,
+  "quiet_tenant_was_never_refused": true
+ },
+ "environment": {
+  "machine": "arm64, 8 cores",
+  "system": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.11.15",
+  "postgres": "17.7 (Homebrew)",
+  "redis": true,
+  "api_workers": 2,
+  "tenants": 2,
+  "model": "mock, about 10 ms",
+  "retrieval": "hybrid with rerank, real local models",
+  "client": "same machine, so it competes for the same cores",
+  "events_stored": 5375
+ }
+}

@@ -1,5 +1,7 @@
 # VerityGate 0.1.0 source baseline
 
+> **Corrections, added after release.** These notes overstate three things. A high-risk answer that passes every check is released without a person. The LLM judge does not decide the gate outcome, but its scores feed into it, and by default a model judges its own answer. Cache scoping stopped leaks between domains, not between similar prompts with different meanings. See the [current architecture](ARCHITECTURE.md).
+
 **Governed AI Gateway for Auditable Decisions.**
 Route models. Verify evidence. Govern decisions.
 
