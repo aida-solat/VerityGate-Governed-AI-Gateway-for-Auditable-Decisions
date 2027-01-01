@@ -36,7 +36,7 @@ def verify(ledger_db, tenant=ACME, **kw):
 def review(ledger_db, decision_id="d1", action="approve", who="ravi", **kw):
     with ledger_db.session(subject=who) as db:
         principal = ledger_db.principal(who)
-        ledger.open_for_review(db, principal, decision_id)
+        ledger.open_for_review(db, principal, decision_id, lambda *_: True)
         return ledger.record_review(db, principal, decision_id,
                                     ReviewRequest(decision=action, **kw), NO_PROBLEM)
 
@@ -280,7 +280,7 @@ def test_simultaneous_reviews_have_one_winner(ledger_db):
     add(ledger_db)
     ravi = ledger_db.principal("ravi")
     with ledger_db.session(subject="ravi") as db:
-        ledger.open_for_review(db, ravi, "d1")
+        ledger.open_for_review(db, ravi, "d1", lambda *_: True)
     barrier, results = threading.Barrier(8), []
 
     def work(i):

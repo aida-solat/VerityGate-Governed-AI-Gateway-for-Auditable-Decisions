@@ -1,10 +1,8 @@
-import json
-
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..governance import ledger
 from ..observability import GATE_OUTCOMES
-from ..schemas import Citation, GateStatus, LedgerEntry, QueueItem, ReviewContent, ReviewRequest
+from ..schemas import GateStatus, LedgerEntry, QueueItem, ReviewContent, ReviewRequest
 from ..security.access import Permission
 from ..service import Gateway
 from .deps import RequestContext, authorize, get_gateway
@@ -15,9 +13,10 @@ MESSAGES = {
     "not_awaiting_review": "decision is not awaiting review",
     "own_request": "you cannot review your own request",
     "content_not_opened": "open the withheld answer before deciding on it",
+    "above_your_clearance": "the answer uses evidence above your clearance",
     "content_redacted": "the text of this decision was redacted",
     "banned_by_current_policy": "the answer contains a phrase the policy bans",
-    "evidence_changed": "the cited evidence changed, was withdrawn or is not available to you",
+    "evidence_changed": "the cited evidence changed or was withdrawn",
     "domain_not_authorized": "the tenant no longer has this domain",
 }
 
@@ -49,22 +48,19 @@ def open_decision(
     gateway: Gateway = Depends(get_gateway),
 ) -> ReviewContent:
     """Read the withheld answer and its evidence. The access is recorded first.
-
-    Evidence above the reviewer's own clearance is listed without its text."""
+    Refused if the evidence is above the reviewer's own clearance."""
     try:
-        entry, content = ledger.open_for_review(ctx.db, ctx.principal, decision_id)
+        entry, content = ledger.open_for_review(
+            ctx.db, ctx.principal, decision_id,
+            lambda db, citations: gateway.store.may_read(db, ctx.principal.scope, citations))
     except ledger.DecisionNotFound:
         raise _not_found() from None
     except ledger.ReviewConflict as exc:
         raise _conflict(exc) from None
-    citations = [Citation(**c) for c in json.loads(content.citations or "[]")]
-    for c in citations:
-        if not gateway.store.still_citable(ctx.db, ctx.principal.scope, [c]):
-            c.snippet = "[not available to you, changed or withdrawn]"
     evaluation = entry.provenance["evaluation"]
     return ReviewContent(
         decision_id=decision_id, prompt=content.prompt or "", output=content.output or "",
-        citations=citations, failed_checks=evaluation["failed_checks"],
+        citations=ledger.stored_citations(content), failed_checks=evaluation["failed_checks"],
         human_review_required=evaluation["human_review_required"])
 
 
@@ -79,7 +75,7 @@ def submit_review(
     other, even a simultaneous one, gets 409."""
 
     def approval_check(db, row, content) -> str | None:
-        citations = [Citation(**c) for c in json.loads(content.citations or "[]")]
+        citations = ledger.stored_citations(content)
         text = req.corrected_output or content.output
         return gateway.approval_problem(ctx.principal, db, row.domain, text, citations)
 

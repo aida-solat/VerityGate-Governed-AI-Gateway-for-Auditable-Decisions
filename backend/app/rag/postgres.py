@@ -44,12 +44,14 @@ logger = logging.getLogger(__name__)
 
 RRF_K = 60  # the constant from the original RRF paper
 
-# Everything a caller may see. Used by every read of chunk text.
-VISIBLE = """
-    tenant_id = :tenant AND active AND domain = ANY(:domains)
+# What a caller's clearance covers, and what searches may return. Every read of
+# chunk text uses one of them.
+READABLE = """
+    tenant_id = :tenant AND domain = ANY(:domains)
     AND classification <= :clearance
     AND (groups = '{}' OR groups && CAST(:groups AS text[]))
 """
+VISIBLE = f"active AND {READABLE}"
 
 
 @dataclass(frozen=True)
@@ -193,10 +195,17 @@ class PostgresStore:
 
     def still_citable(self, db: Session, scope: AccessScope,
                       citations: list[Citation]) -> bool:
+        return self._covers(db, scope, citations, VISIBLE)
+
+    def may_read(self, db: Session, scope: AccessScope, citations: list[Citation]) -> bool:
+        return self._covers(db, scope, citations, READABLE)
+
+    def _covers(self, db: Session, scope: AccessScope, citations: list[Citation],
+                condition: str) -> bool:
         wanted = {(c.doc_id, c.revision, c.chunk, c.content_hash) for c in citations}
         found = db.execute(text(f"""
             SELECT doc_id, revision, chunk, content_hash FROM evidence_chunks
-            WHERE {VISIBLE} AND doc_id = ANY(:ids)
+            WHERE {condition} AND doc_id = ANY(:ids)
         """), {**self._parameters(scope, "default"), "ids": [c.doc_id for c in citations]})
         return wanted <= {tuple(r) for r in found}
 

@@ -19,7 +19,7 @@ What the code defends against, how that was checked, and what remains. "Tested" 
 | Approval of something the policy forbids | Banned phrases, lost domains and withdrawn evidence are checked again at approval, also for corrections. | Phrase matching misses paraphrase and ignores negation. |
 | Unsupported or wrong answer | Evidence, citation and score checks. Policies can require a person. | Scores measure similarity, not truth. |
 | Instructions hidden in evidence | Evidence is delimited and labeled as untrusted. Answers still pass the gate. Models have no tools or permissions to misuse. | Prompt injection is not solved. It can change an answer or influence the optional judge. |
-| Restricted evidence reaching the wrong person | Clearance and group filters run before ranking, reranking and generation, in both channels. | Document authors must classify correctly. |
+| Restricted evidence reaching the wrong person | Clearance and group filters run before ranking, reranking and generation, in both channels. An answer can be read only by someone cleared for all of its evidence, including reviewers and requesters whose access was reduced later. | Document authors must classify correctly. |
 | Edited ledger | Hash chain and cross-check of every column and text. The API's role cannot update or delete events. | |
 | Rebuilt or truncated ledger | Signed checkpoints, verified by a separate program. | Events after the newest checkpoint. Checkpoints are only as independent as where the signer runs. A stolen retired key can backdate. False events are recorded faithfully. |
 | Poisoned or stolen cache | An entry must match its source decision in the same tenant. | Redis holds answers and evidence in plain text. Restrict access to it. |

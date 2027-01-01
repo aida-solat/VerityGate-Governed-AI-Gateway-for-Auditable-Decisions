@@ -63,11 +63,19 @@ class ReferenceStore:
         ])[:16]
 
     @staticmethod
-    def _visible(scope: AccessScope, doc: _Document) -> bool:
+    def _readable(scope: AccessScope, doc: _Document) -> bool:
         c = doc.content
-        return (doc.active and c.domain in scope.domains
+        return (c.domain in scope.domains
                 and c.classification.value <= scope.clearance
                 and (not c.groups or bool(set(c.groups) & set(scope.groups))))
+
+    def _visible(self, scope: AccessScope, doc: _Document) -> bool:
+        return doc.active and self._readable(scope, doc)
+
+    def may_read(self, db: Session, scope: AccessScope, citations: list[Citation]) -> bool:
+        # Only the newest revision is kept here, so its access rules decide.
+        docs = [self._docs.get((scope.tenant_id, c.doc_id)) for c in citations]
+        return all(d is not None and self._readable(scope, d) for d in docs)
 
     def search(self, db: Session, scope: AccessScope, query: str, domain: str,
                allow_degraded: bool = False) -> SearchResult:

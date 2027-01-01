@@ -218,6 +218,10 @@ def record_event(db: Session, principal: Principal | None, event_type: str,
     return event
 
 
+def stored_citations(content: DecisionContent) -> list[Citation]:
+    return [Citation(**c) for c in json.loads(content.citations or "[]")]
+
+
 def _get(db: Session, model, decision_id: str):
     return db.get(model, (tenant_of(db), decision_id), populate_existing=True)
 
@@ -235,15 +239,19 @@ def _reviewable(db: Session, principal: Principal, decision_id: str) -> TenantDe
     return row
 
 
-def open_for_review(db: Session, principal: Principal,
-                    decision_id: str) -> tuple[LedgerEntry, DecisionContent]:
+def open_for_review(db: Session, principal: Principal, decision_id: str,
+                    may_read: Callable[[Session, list[Citation]], bool],
+                    ) -> tuple[LedgerEntry, DecisionContent]:
     """Record that this reviewer read the withheld text, then return it. If the
-    access cannot be recorded, nothing is returned."""
+    access cannot be recorded, or the evidence is above the reviewer's
+    clearance, nothing is returned."""
     with ledger_write(db):
         _reviewable(db, principal, decision_id)
         content = _get(db, DecisionContent, decision_id)
         if content is None or content.output is None:
             raise ReviewConflict("content_redacted")
+        if not may_read(db, stored_citations(content)):
+            raise ReviewConflict("above_your_clearance")
         append(db, "review_access", {"fields": ["prompt", "output", "citations"]},
                principal=principal, decision_id=decision_id)
     entry = get_entry(db, decision_id)

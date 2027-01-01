@@ -359,7 +359,7 @@ def test_startup_refuses_a_weakened_database(pg, sql, message):
 def test_review_flow_as_the_runtime_role(pg):
     ravi = pg.principal("ravi")
     with pg.session(subject="ravi") as db:
-        ledger.open_for_review(db, ravi, "d1")
+        ledger.open_for_review(db, ravi, "d1", lambda *_: True)
         entry = ledger.record_review(db, ravi, "d1", ReviewRequest(decision="reject"),
                                      lambda *_: None)
         assert entry.status.value == "rejected" and ledger.verify_chain(db)["valid"]

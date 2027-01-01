@@ -258,3 +258,57 @@ def test_database_outage_is_a_structured_error(as_user, monkeypatch):
         r = as_user("olivia").request(method, path, json=body)
         assert (r.status_code, r.json()["detail"]["error"]) == (503, "database_unavailable")
         assert "secret" not in r.text
+
+
+RESTRICTED = {"prompt": "May the exception committee waive the escalation rule for applicants "
+                        "with verified collateral above 200 percent of the loan?",
+              "domain": "underwriting", "risk_level": "high"}
+
+
+def _as_member(as_user, client, subject, **member):
+    from app.api.deps import demo_issuer
+    assert as_user("adam").put(f"/members/{subject}", json=member).status_code == 200
+    return lambda method, url, **kw: client.request(
+        method, url, headers={"Authorization": f"Bearer {demo_issuer.token(subject)}"}, **kw)
+
+
+def test_reviewers_cannot_open_answers_above_their_clearance(as_user, client, ravi, ana):
+    """The answer can repeat its evidence, so hiding the citations is not enough."""
+    asker = _as_member(as_user, client, "cleared-asker", roles=["operator"], clearance=2,
+                       groups=["credit-risk"])
+    held = asker("POST", "/ai/complete", json=RESTRICTED).json()
+    assert held["status"] == "needs_review"
+    assert "policy-090" in [c["doc_id"] for c in held["citations"]]
+    path = f"/review/{held['decision_id']}"
+    for member in ({"clearance": 1, "groups": ["credit-risk"]}, {"clearance": 2, "groups": []}):
+        low = _as_member(as_user, client, "low-reviewer", roles=["reviewer"], **member)
+        r = low("POST", f"{path}/open")
+        assert (r.status_code, r.json()["detail"]["error"]) == (409, "above_your_clearance")
+        assert "committee may waive" not in r.text
+    events = ana.get(f"/ledger/{held['decision_id']}/events").json()
+    assert [e["event_type"] for e in events] == ["decision"]  # nothing was read
+
+    # A reviewer with the clearance can, even after the document was withdrawn.
+    document = {"title": "Exception committee", "source": "credit_committee_minutes",
+                "domain": "underwriting", "classification": 2, "groups": ["credit-risk"],
+                "text": "The exception committee may waive the escalation rule for applicants with "
+                        "verified collateral above 200 percent of the loan."}
+    as_user("adam").delete("/evidence/policy-090")
+    try:
+        assert "committee may waive" in ravi.post(f"{path}/open").json()["output"]
+        r = ravi.post(path, json={"decision": "approve"})
+        assert r.json()["detail"]["error"] == "evidence_changed"
+    finally:
+        as_user("adam").put("/evidence/policy-090", json=document)
+
+
+def test_lowered_clearance_ends_access_to_earlier_answers(as_user, client, ravi):
+    member = {"roles": ["operator"], "groups": ["credit-risk"]}
+    asker = _as_member(as_user, client, "demoted", clearance=2, **member)
+    decision_id = asker("POST", "/ai/complete", json=RESTRICTED).json()["decision_id"]
+    ravi.post(f"/review/{decision_id}/open")
+    assert ravi.post(f"/review/{decision_id}", json={"decision": "approve"}).status_code == 200
+    assert "committee may waive" in asker("GET", f"/decisions/{decision_id}").json()["output"]
+    _as_member(as_user, client, "demoted", clearance=1, **member)
+    r = asker("GET", f"/decisions/{decision_id}")
+    assert r.status_code == 403 and "committee may waive" not in r.text

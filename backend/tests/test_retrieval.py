@@ -240,6 +240,9 @@ def test_revisions_replace_each_other_and_imports_are_idempotent(pg, store):
     with pg.session() as db:
         assert store.still_citable(db, scope(), found)
         assert not store.still_citable(db, scope(), cited)
+        assert store.may_read(db, scope(), cited)  # superseded, but not secret
+        assert not store.may_read(db, scope(clearance=0), cited)
+        assert not store.may_read(db, scope(BOREALIS), cited)
         # The superseded text is kept, so the old citation can still be checked.
         assert db.execute(text("SELECT content_hash FROM evidence_chunks WHERE revision = 1")) \
             .scalar() == cited[0].content_hash

@@ -7,7 +7,6 @@ caller's access and the cited evidence are checked again in that transaction.
 If anything required is missing, nothing is released.
 """
 import asyncio
-import json
 import time
 import uuid
 from contextlib import contextmanager
@@ -501,7 +500,7 @@ class Gateway:
         content = ledger.get_content(db, decision_id)
         if entry is None or content is None or content.output is None:
             raise ledger.DecisionNotFound(decision_id)
-        citations = [Citation(**c) for c in json.loads(content.citations or "[]")]
+        citations = ledger.stored_citations(content)
         if citations and not self.store.still_citable(db, principal.scope, citations):
             raise IdempotencyConflict("evidence_changed")
         body = entry.provenance
@@ -546,6 +545,10 @@ class Gateway:
             raise ledger.DecisionNotFound(decision_id)
         released = entry.status.value in ledger.RELEASED
         content = ledger.get_content(db, decision_id) if released else None
+        # The answer may repeat evidence that the requester has lost access to.
+        if content and not self.store.may_read(db, principal.scope,
+                                               ledger.stored_citations(content)):
+            raise AccessDenied("above_your_clearance")
         corrected = bool(content and content.corrected_output)
         last = [e for e in ledger.list_events(db, decision_id=decision_id)
                 if e.event_type in ("decision", "review")][-1]

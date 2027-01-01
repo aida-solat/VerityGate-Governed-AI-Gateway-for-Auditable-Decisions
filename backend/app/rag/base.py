@@ -87,6 +87,11 @@ class EvidenceStore(Protocol):
                       citations: list[Citation]) -> bool:
         """True if every cited chunk is still active and visible to the scope."""
 
+    def may_read(self, db: Session, scope: AccessScope, citations: list[Citation]) -> bool:
+        """True if the scope's clearance covers every cited chunk, active or
+        not. An answer can repeat its evidence, so this also decides who may
+        read the answer."""
+
     def prepare(self, document: DocumentInput) -> Prepared:
         """Chunk and embed, without touching the database."""
 
