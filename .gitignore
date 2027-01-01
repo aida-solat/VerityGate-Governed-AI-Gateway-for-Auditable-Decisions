@@ -62,7 +62,7 @@ crash.*.log
 # OS
 .DS_Store
 
-# Private notes, interview material and local database backups
+# Private notes and local database backups
 .private/
 
 # Disposable demo ledgers
