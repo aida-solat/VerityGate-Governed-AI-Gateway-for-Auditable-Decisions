@@ -41,6 +41,8 @@ jobs:
         with:
           environment-file: backend/environment.yml
           cache-environment: true
+          # The action only hashes environment.yml, which merely points to requirements.txt.
+          cache-environment-key: environment-${{ hashFiles('backend/requirements.txt') }}
 
       - name: Cache retrieval models
         uses: actions/cache@v4
