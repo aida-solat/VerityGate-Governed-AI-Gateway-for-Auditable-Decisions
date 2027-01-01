@@ -6,9 +6,12 @@ A response is returned only after its ledger event is committed, and the
 caller's access and the cited evidence are checked again in that transaction.
 If anything required is missing, nothing is released.
 """
+import asyncio
+import json
 import time
 import uuid
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -23,6 +26,9 @@ from .evaluation import pipeline as evaluation
 from .governance import checkpoints, ledger
 from .governance.policy import PolicyRegistry
 from .governance.risk import decide_gate
+from .idempotency import Claim, IdempotencyConflict
+from .limits.admission import Admission, Overloaded
+from .limits.rates import LocalRateLimiter, RateLimiter
 from .observability import (
     CACHE_HITS,
     CACHE_REJECTED,
@@ -31,14 +37,16 @@ from .observability import (
     GATE_OUTCOMES,
     JUDGE_FALLBACKS,
     LATENCY,
+    REFUSED,
     RELEASES_BLOCKED,
     REQUESTS,
+    STAGE_SECONDS,
 )
-from .providers import runner
 from .providers.base import BaseProvider
-from .providers.errors import ProviderFailure
+from .providers.errors import Attempt, ProviderFailure
 from .providers.prompts import SYSTEM_PROMPT
 from .providers.router import ProviderRouter
+from .providers.runner import Runner
 from .rag.base import EvidenceStore, RetrievalUnavailable, SearchResult, build_context
 from .schemas import (
     CacheProvenance,
@@ -51,6 +59,7 @@ from .schemas import (
     GateStatus,
     Receipt,
     RiskLevel,
+    Usage,
 )
 from .security.access import Principal, highest_risk
 from .security.directory import AccessDenied, still_authorized
@@ -70,18 +79,58 @@ class CompletionFailed(Exception):
         self.receipt = receipt
 
 
+class Stages:
+    """Milliseconds per pipeline stage."""
+
+    def __init__(self) -> None:
+        self.ms: dict[str, float] = {}
+
+    @contextmanager
+    def __call__(self, name: str) -> Iterator[None]:
+        started = time.perf_counter()
+        try:
+            yield
+        finally:
+            elapsed = time.perf_counter() - started
+            self.ms[name] = round(elapsed * 1000, 2)
+            STAGE_SECONDS.labels(stage=name).observe(elapsed)
+
+
+def usage_of(generation: list[Attempt], judge: list[Attempt]) -> Usage:
+    calls = generation + judge
+    return Usage(
+        input_tokens=sum(a.input_tokens or 0 for a in calls),
+        output_tokens=sum(a.output_tokens or 0 for a in calls),
+        generation_usd=round(sum(a.cost_usd or 0 for a in generation), 8),
+        judge_usd=round(sum(a.cost_usd or 0 for a in judge), 8),
+        unknown_cost_calls=sum(a.cost_usd is None for a in calls),
+    )
+
+
+def withheld_message(status: GateStatus, scores: EvaluationResult) -> str:
+    why = ", ".join(scores.failed_checks) or "the policy requires a person to decide"
+    return f"[{status.value}] Output withheld pending governance. Reason: {why}."
+
+
 def receipt_for(event) -> Receipt:
     return Receipt(tenant_id=event.tenant_id, seq=event.seq, event_hash=event.event_hash)
 
 
 class Gateway:
     def __init__(self, settings: Settings, router: ProviderRouter, store: EvidenceStore,
-                 cache: DecisionCache | RedisDecisionCache, policies: PolicyRegistry) -> None:
+                 cache: DecisionCache | RedisDecisionCache, policies: PolicyRegistry,
+                 runner: Runner | None = None, rates: RateLimiter | None = None,
+                 admission: Admission | None = None) -> None:
         self.settings = settings
         self.router = router
         self.store = store
         self.cache = cache
         self.policies = policies
+        self.runner = runner or Runner(settings)
+        self.rates = rates or LocalRateLimiter()
+        self.admission = admission or Admission(
+            settings.max_concurrent_completions, settings.max_queued_completions,
+            settings.max_queue_seconds)
 
     @property
     def config_version(self) -> str:
@@ -121,9 +170,47 @@ class Gateway:
                  if x is not None]
         return sorted(set.intersection(*map(set, lists))) if lists else None
 
-    async def complete(self, req: CompletionRequest, principal: Principal,
-                       db: Session) -> CompletionResponse:
+    async def complete(self, req: CompletionRequest, principal: Principal, db: Session,
+                       idempotency_key: str | None = None) -> tuple[CompletionResponse, bool]:
+        """Returns the response and whether it is a replay of an earlier one."""
+        started = time.perf_counter()
+        deadline = time.monotonic() + self.settings.request_deadline_seconds
+        self.authorize_domain(principal, req.domain)
+        await self._spend_rate(principal)
+
+        claim = None
+        if idempotency_key:
+            claim = Claim(principal, idempotency_key, req,
+                          self.settings.request_deadline_seconds + 60)
+            done = await run_in_threadpool(claim.begin, db)
+            if done:
+                return await run_in_threadpool(self._replay, principal, db, done), True
+        try:
+            async with self.admission.slot(principal.tenant_id,
+                                           principal.tenant.max_concurrent) as waited:
+                response = await self._complete(req, principal, db, deadline, claim)
+        except BaseException:
+            if claim:
+                await asyncio.shield(run_in_threadpool(claim.abandon, db))
+            raise
+        response.timings["queue"] = round(waited * 1000, 2)
+        response.timings["total"] = round((time.perf_counter() - started) * 1000, 2)
+        LATENCY.observe(response.timings["total"])
+        return response, False
+
+    async def _spend_rate(self, principal: Principal) -> None:
+        tenant = principal.tenant
+        verdict = await run_in_threadpool(self.rates.take, principal.tenant_id,
+                                          tenant.requests_per_minute, tenant.requests_per_day)
+        if not verdict.allowed:
+            reason = f"rate_limit_{verdict.limit}"
+            REFUSED.labels(reason=reason).inc()
+            raise Overloaded(reason, verdict.retry_after, status=429)
+
+    async def _complete(self, req: CompletionRequest, principal: Principal, db: Session,
+                        deadline: float, claim: Claim | None) -> CompletionResponse:
         start = time.perf_counter()
+        stage = Stages()
         domain, policy = self.authorize_domain(principal, req.domain)
         # The caller's risk level is a claim. It can be raised, never lowered.
         risk = highest_risk(req.risk_level, policy.min_risk_level,
@@ -172,7 +259,8 @@ class Gateway:
         }
         decision_id = uuid.uuid4().hex
 
-        response = await self._from_cache(req, policy, principal, scope, db)
+        with stage("cache"):
+            response = await self._from_cache(req, policy, principal, scope, db)
         if response is not None:
             raw_output = response.output  # Only allowed outputs enter the cache.
             assert response.cache is not None
@@ -183,7 +271,7 @@ class Gateway:
             try:
                 (response, raw_output, provenance["provider"],
                  provenance["retrieval"]) = await self._generate(
-                    req, domain, risk, plan, policy, approved, principal, db)
+                    req, domain, risk, plan, policy, approved, principal, db, deadline, stage)
             except ProviderFailure as exc:
                 await self._fail(db, principal, decision_id, req, domain, risk, provenance,
                                  "provider_failure", exc.kind.value, exc.http_status,
@@ -203,9 +291,13 @@ class Gateway:
                 return "evidence_changed"
             return None
 
+        finish = (lambda session: claim.finish(session, decision_id)) if claim else None
+        provenance["usage"] = response.usage.model_dump()
+        provenance["timings_ms"] = dict(stage.ms)
         try:
             # In a thread: waiting for the writer lock must not stall the event loop.
-            event = await run_in_threadpool(ledger.record_decision, db, principal,
+            with stage("ledger"):
+                event = await run_in_threadpool(ledger.record_decision, db, principal,
                                             ledger.NewDecision(
                 decision_id=decision_id,
                 status=response.status,
@@ -221,14 +313,14 @@ class Gateway:
                 latency_ms=response.latency_ms,
                 cached=response.cached,
                 provenance=provenance,
-            ), release_check)
+            ), release_check, finish)
         except ledger.ReleaseBlocked as exc:
             RELEASES_BLOCKED.labels(reason=exc.reason).inc()
             raise
         response.created_at = event.created_at
         response.receipt = receipt_for(event)
+        response.timings = dict(stage.ms)
 
-        LATENCY.observe(response.latency_ms)
         GATE_OUTCOMES.labels(status=response.status.value).inc()
         searched = provenance.get("retrieval", {})
         if (self.settings.cache_enabled and not response.cached
@@ -307,30 +399,36 @@ class Gateway:
         response.receipt = None
         response.cached = True
         response.cost_usd = 0.0
+        response.usage = Usage()
         return response
 
     async def _generate(
         self, req: CompletionRequest, domain: str, risk: RiskLevel, plan: list[BaseProvider],
         policy: DomainPolicy, approved: list[str] | None, principal: Principal, db: Session,
+        deadline: float, stage: Stages,
     ) -> tuple[CompletionResponse, str, dict[str, Any], dict[str, Any]]:
         citations: list[Citation] = []
         retrieval: dict[str, Any] = {"method": "off", "degraded": []}
         if req.use_rag:
-            found = await run_in_threadpool(
-                self._search, db, principal, req.prompt, domain,
-                policy.allow_degraded_retrieval)
+            with stage("retrieval"):
+                found = await run_in_threadpool(
+                    self._search, db, principal, req.prompt, domain,
+                    policy.allow_degraded_retrieval)
             citations = found.citations
             retrieval = {"method": found.method, "degraded": found.degraded,
                          "corpus_version": found.corpus_version}
         # Cite only what the provider was actually shown.
         context, citations = build_context(citations, self.settings.context_max_chars)
 
-        result, provider, attempts = await runner.run(plan, req.prompt, context, self.settings)
-        COST.labels(provider=result.provider).inc(result.cost_usd)
+        with stage("generation"):
+            result, provider, attempts = await self.runner.run(
+                plan, req.prompt, context, deadline)
 
         # From here on nothing depends on which provider answered: a failover
         # answer passes the same evaluation and gate as a first-choice one.
-        scores = await self._evaluate(provider, result.text, context, citations, policy, approved)
+        with stage("evaluation"):
+            scores, judge_attempts = await self._evaluate(
+                provider, result.text, context, citations, policy, approved, deadline)
         scores.human_review_required = risk in policy.require_human_review
         for check in scores.failed_checks:
             EVAL_FAILURES.labels(check=check.split()[0].split(":")[0]).inc()
@@ -338,10 +436,12 @@ class Gateway:
         status = decide_gate(risk, scores)
 
         # Blocked outputs are not surfaced verbatim to the caller.
-        surfaced = result.text
-        if status in (GateStatus.needs_review, GateStatus.rejected):
-            why = ", ".join(scores.failed_checks) or "the policy requires a person to decide"
-            surfaced = f"[{status.value}] Output withheld pending governance. Reason: {why}."
+        surfaced = (result.text if status.value in ledger.RELEASED
+                    else withheld_message(status, scores))
+        usage = usage_of(attempts, judge_attempts)
+        for call in attempts + judge_attempts:
+            if call.cost_usd:
+                COST.labels(provider=call.provider).inc(call.cost_usd)
 
         response = CompletionResponse(
             decision_id="",
@@ -353,7 +453,8 @@ class Gateway:
             risk_level=risk,
             citations=citations,
             evaluation=scores,
-            cost_usd=result.cost_usd,
+            cost_usd=round(usage.generation_usd + usage.judge_usd, 8),
+            usage=usage,
             latency_ms=0.0,
         )
         return response, result.text, {
@@ -362,6 +463,7 @@ class Gateway:
             "model": provider.model,
             "failed_over": provider is not plan[0],
             "attempts": [a.as_dict() for a in attempts],
+            "judge_attempts": [a.as_dict() for a in judge_attempts],
         }, retrieval
 
     def _search(self, db: Session, principal: Principal, prompt: str, domain: str,
@@ -373,8 +475,9 @@ class Gateway:
 
     async def _evaluate(self, provider: BaseProvider, output: str, context: str,
                         citations: list[Citation], policy: DomainPolicy,
-                        approved: list[str] | None) -> EvaluationResult:
-        reason = None
+                        approved: list[str] | None,
+                        deadline: float) -> tuple[EvaluationResult, list[Attempt]]:
+        reason, attempts = None, []
         if self.settings.use_llm_judge:
             judge = self.router.providers.get(self.settings.judge_provider, provider)
             if (self.router.mode == "live" and approved is not None
@@ -383,12 +486,38 @@ class Gateway:
             else:
                 try:
                     return await llm_judge.llm_evaluate(
-                        judge, output, context, citations, policy, self.settings)
+                        judge, output, context, citations, policy, self.runner, deadline)
                 except llm_judge.JudgeError as exc:
-                    reason = exc.reason
+                    reason, attempts = exc.reason, exc.attempts
             JUDGE_FALLBACKS.labels(reason=reason).inc()
         return evaluation.evaluate(
-            output, context, citations, policy, judge_fallback_reason=reason)
+            output, context, citations, policy, judge_fallback_reason=reason), attempts
+
+    def _replay(self, principal: Principal, db: Session,
+                decision_id: str) -> CompletionResponse:
+        """The response this decision had, rebuilt from the ledger. Evidence
+        withdrawn since then is not shown again."""
+        entry = ledger.get_entry(db, decision_id)
+        content = ledger.get_content(db, decision_id)
+        if entry is None or content is None or content.output is None:
+            raise ledger.DecisionNotFound(decision_id)
+        citations = [Citation(**c) for c in json.loads(content.citations or "[]")]
+        if citations and not self.store.still_citable(db, principal.scope, citations):
+            raise IdempotencyConflict("evidence_changed")
+        body = entry.provenance
+        scores = EvaluationResult(**body["evaluation"])
+        released = entry.gate_status.value in ledger.RELEASED
+        return CompletionResponse(
+            decision_id=decision_id, status=entry.gate_status,
+            output=content.output if released else withheld_message(entry.gate_status, scores),
+            provider=entry.provider, domain=entry.domain, requested_risk=entry.requested_risk,
+            risk_level=entry.risk_level, citations=citations, evaluation=scores,
+            cost_usd=entry.cost_usd, usage=Usage(**body["usage"]), latency_ms=entry.latency_ms,
+            timings=body["timings_ms"], cached=entry.cached,
+            cache=CacheProvenance(**body["cache"]) if "cache" in body else None,
+            created_at=entry.created_at,
+            receipt=Receipt(tenant_id=principal.tenant_id, seq=entry.seq,
+                            event_hash=entry.event_hash))
 
     # ----------------------------------------------------------------------
     # After the decision

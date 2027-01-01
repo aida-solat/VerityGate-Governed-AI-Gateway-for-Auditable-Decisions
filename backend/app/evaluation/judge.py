@@ -16,10 +16,9 @@ import json
 import math
 import re
 
-from ..config import Settings
-from ..providers import runner
 from ..providers.base import BaseProvider
-from ..providers.errors import ProviderFailure
+from ..providers.errors import Attempt, ProviderFailure
+from ..providers.runner import Runner
 from ..schemas import Citation, DomainPolicy, EvaluationResult
 from . import pipeline
 
@@ -45,9 +44,10 @@ _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
 class JudgeError(Exception):
     """The judge produced no usable verdict. `reason` is a stable label."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, attempts: list[Attempt] | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.attempts = attempts or []
 
 
 def _score(data: dict, field: str) -> float:
@@ -87,15 +87,20 @@ async def llm_evaluate(
     evidence: str,
     citations: list[Citation],
     policy: DomainPolicy,
-    settings: Settings,
-) -> EvaluationResult:
-    """Score with the LLM judge, or raise JudgeError."""
+    runner: Runner,
+    deadline: float,
+) -> tuple[EvaluationResult, list[Attempt]]:
+    """Score with the LLM judge, or raise JudgeError. Both carry the calls that
+    were made, because they cost money either way."""
     prompt = JUDGE_PROMPT.format(evidence=evidence or "(none)", answer=output)
     try:
-        result, _, _ = await runner.run([provider], prompt, "", settings)
+        result, _, attempts = await runner.run([provider], prompt, "", deadline)
     except ProviderFailure as exc:
-        raise JudgeError(f"provider_{exc.kind.value}") from exc
-    verdict = parse_judge_response(result.text)
+        raise JudgeError(f"provider_{exc.kind.value}", exc.attempts) from exc
+    try:
+        verdict = parse_judge_response(result.text)
+    except JudgeError as exc:
+        raise JudgeError(exc.reason, attempts) from None
     return pipeline.evaluate(
         output,
         evidence,
@@ -105,4 +110,4 @@ async def llm_evaluate(
         policy_override=verdict["policy_score"],
         judge_label=f"llm:{provider.profile.name}",
         rationale=verdict["rationale"],
-    )
+    ), attempts

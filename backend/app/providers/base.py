@@ -19,6 +19,8 @@ class ProviderResult:
     cost_usd: float
     latency_ms: float
     tokens: int
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 def estimate_cost(input_tokens: int, output_tokens: int,

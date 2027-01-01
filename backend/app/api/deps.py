@@ -11,7 +11,9 @@ from ..cache_redis import create_cache
 from ..config import get_settings
 from ..db import SessionLocal, bind_identity, bind_tenant
 from ..governance.policy import load_policies
+from ..limits import create_limits
 from ..providers.router import ProviderRouter
+from ..providers.runner import Runner
 from ..rag import create_store
 from ..security import directory
 from ..security.access import Identity, Permission, Principal
@@ -29,7 +31,9 @@ verifier = (
 )
 store = create_store(settings)
 policies = load_policies(settings)
-gateway = Gateway(settings, ProviderRouter(settings), store, create_cache(settings), policies)
+breaker, rates, admission = create_limits(settings)
+gateway = Gateway(settings, ProviderRouter(settings), store, create_cache(settings), policies,
+                  Runner(settings, breaker), rates, admission)
 
 
 @dataclass(frozen=True)

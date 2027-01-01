@@ -10,7 +10,7 @@ import pytest
 
 from app.core.hashing import canonical_json
 from app.governance import checkpoints, ledger
-from tests.conftest import ACME, BOREALIS, GROUNDED, ScriptedProvider
+from tests.conftest import ACME, BOREALIS, GROUNDED, ScriptedProvider, run_gateway
 from tests.test_ledger import add, record, verify
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -242,7 +242,7 @@ def test_required_anchoring_fails_closed(ledger_db, signer, make_gateway):
 
     def ask():
         with ledger_db.session() as db:
-            return asyncio.run(gateway.complete(
+            return run_gateway(gateway.complete(
                 CompletionRequest(prompt=GROUNDED, domain="underwriting"),
                 ledger_db.principal(), db))
 

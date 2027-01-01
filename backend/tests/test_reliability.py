@@ -17,7 +17,7 @@ from app.security import directory
 from app.security.access import Identity
 from app.security.demo_issuer import ISSUER
 from app.service import CompletionFailed
-from tests.conftest import ACME, GROUNDED, ScriptedProvider
+from tests.conftest import ACME, GROUNDED, ScriptedProvider, run_gateway
 
 DOWN = ConnectionError("upstream down")
 
@@ -25,7 +25,7 @@ DOWN = ConnectionError("upstream down")
 def complete(gateway, db, **kw):
     req = CompletionRequest(**{"prompt": GROUNDED, "domain": "underwriting", **kw})
     operator = directory.resolve(db, Identity(ISSUER, "olivia"), ACME)
-    return asyncio.run(gateway.complete(req, operator, db))
+    return run_gateway(gateway.complete(req, operator, db))
 
 
 def payload(event):

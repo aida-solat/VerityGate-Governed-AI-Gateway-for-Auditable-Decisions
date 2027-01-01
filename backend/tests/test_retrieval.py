@@ -31,7 +31,7 @@ from app.rag.postgres import PostgresStore, RetrievalOptions, fuse
 from app.schemas import CompletionRequest
 from app.security.access import AccessScope, Classification
 from app.service import CompletionFailed
-from tests.conftest import LedgerDb, ScriptedProvider
+from tests.conftest import LedgerDb, ScriptedProvider, run_gateway
 
 MODELS = Path(__file__).resolve().parents[2] / ".models"
 real_models = pytest.mark.skipif(
@@ -349,7 +349,7 @@ def test_context_budget_drops_whole_chunks_and_their_citations(pg, store):
 def ask(pg, gateway, prompt, **kw):
     req = CompletionRequest(prompt=prompt, **{"domain": "underwriting", **kw})
     with pg.session() as db:
-        return asyncio.run(gateway.complete(req, pg.principal(), db))
+        return run_gateway(gateway.complete(req, pg.principal(), db))
 
 
 def test_gateway_cites_exact_chunks_and_records_how_they_were_found(pg, store, make_gateway):

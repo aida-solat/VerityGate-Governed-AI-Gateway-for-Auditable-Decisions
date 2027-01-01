@@ -11,7 +11,7 @@ from app.governance import ledger
 from app.governance.policy import PolicyRegistry
 from app.rag.base import DocumentInput
 from app.schemas import CompletionRequest, DomainPolicy
-from tests.conftest import ACME, GROUNDED, ScriptedProvider
+from tests.conftest import ACME, GROUNDED, ScriptedProvider, run_gateway
 
 # Pairs that v1.2.1 served from one another's cache entries (cosine >= 0.92).
 COLLISIONS = [
@@ -125,7 +125,7 @@ def test_unreachable_redis_is_a_miss_but_a_failed_clear_is_loud():
 def run(db, operator):
     def call(gateway, _db=None, prompt=GROUNDED, **kw):
         req = CompletionRequest(prompt=prompt, **{"domain": "underwriting", **kw})
-        return asyncio.run(gateway.complete(req, operator, db))
+        return run_gateway(gateway.complete(req, operator, db))
     return call
 
 

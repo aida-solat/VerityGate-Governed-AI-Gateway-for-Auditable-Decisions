@@ -21,7 +21,7 @@ from app.schemas import CompletionRequest, ReviewRequest
 from app.security import directory
 from app.security.access import Classification, Identity, Role
 from app.security.demo_issuer import ISSUER
-from tests.conftest import GROUNDED, LedgerDb, ScriptedProvider, seeded_store
+from tests.conftest import GROUNDED, LedgerDb, ScriptedProvider, seeded_store, run_gateway
 from tests.test_ledger import record
 
 QUESTION = {"prompt": GROUNDED, "domain": "underwriting"}
@@ -171,7 +171,7 @@ def test_access_revoked_during_generation_blocks_release(ledger_db, make_gateway
     gateway = make_gateway(ScriptedProvider("openai", revoke_meanwhile))
     with ledger_db.session() as db:
         with pytest.raises(ledger.ReleaseBlocked, match="authorization_changed"):
-            asyncio.run(gateway.complete(CompletionRequest(**QUESTION), ledger_db.principal(), db))
+            run_gateway(gateway.complete(CompletionRequest(**QUESTION), ledger_db.principal(), db))
         assert ledger.list_entries(db) == []
         blocked, = ledger.list_events(db, event_type="release_blocked")
         assert "must not be released" not in blocked.envelope
@@ -188,7 +188,7 @@ def test_evidence_revoked_during_generation_blocks_release(ledger_db, make_gatew
     gateway = make_gateway(ScriptedProvider("openai", revoke_meanwhile), store=store)
     with ledger_db.session() as db:
         with pytest.raises(ledger.ReleaseBlocked, match="evidence_changed"):
-            asyncio.run(gateway.complete(CompletionRequest(**QUESTION), ledger_db.principal(), db))
+            run_gateway(gateway.complete(CompletionRequest(**QUESTION), ledger_db.principal(), db))
 
 
 def test_cached_answers_end_with_the_access_that_produced_them(ledger_db, make_gateway):
@@ -198,7 +198,7 @@ def test_cached_answers_end_with_the_access_that_produced_them(ledger_db, make_g
 
     def ask():
         with ledger_db.session() as db:
-            return asyncio.run(gateway.complete(CompletionRequest(**QUESTION),
+            return run_gateway(gateway.complete(CompletionRequest(**QUESTION),
                                                 ledger_db.principal(), db)).cached
 
     assert [ask(), ask()] == [False, True]

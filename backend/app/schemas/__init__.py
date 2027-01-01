@@ -13,6 +13,7 @@ from .decision_artifact import (
     CompletionResponse,
     DecisionOutcome,
     Receipt,
+    Usage,
 )
 from .enums import GateStatus, ReviewDecision, RiskLevel
 from .evaluation_result import EvaluationResult
@@ -29,5 +30,5 @@ __all__ = [
     "CacheProvenance", "Citation", "CompletionRequest", "CompletionResponse",
     "DecisionOutcome", "DomainPolicy", "EvaluationResult", "GateStatus", "LedgerEntry",
     "LedgerEventView", "QueueItem", "Receipt", "ReviewContent", "ReviewDecision",
-    "ReviewRequest", "RiskLevel",
+    "ReviewRequest", "RiskLevel", "Usage",
 ]

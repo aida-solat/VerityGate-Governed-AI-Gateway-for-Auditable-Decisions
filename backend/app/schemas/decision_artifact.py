@@ -70,6 +70,17 @@ class Receipt(BaseModel):
     event_hash: str
 
 
+class Usage(BaseModel):
+    """Estimates from reported tokens and configured prices. A cache hit costs
+    no generation, but still costs infrastructure."""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    generation_usd: float = 0.0
+    judge_usd: float = 0.0
+    # Failed calls that the vendor may have billed. Their cost is not in the sums.
+    unknown_cost_calls: int = 0
+
+
 class CompletionResponse(BaseModel):
     decision_id: str
     status: GateStatus
@@ -80,8 +91,11 @@ class CompletionResponse(BaseModel):
     risk_level: RiskLevel               # effective, after tenant and policy minimums
     citations: list[Citation] = Field(default_factory=list)
     evaluation: EvaluationResult
-    cost_usd: float
+    cost_usd: float                     # generation and judge, known costs only
+    usage: Usage = Field(default_factory=Usage)
     latency_ms: float                   # until just before the ledger commit
+    # Milliseconds per stage. `total` includes queueing and the ledger commit.
+    timings: dict[str, float] = Field(default_factory=dict)
     cached: bool = False
     cache: Optional[CacheProvenance] = None
     created_at: str = ""

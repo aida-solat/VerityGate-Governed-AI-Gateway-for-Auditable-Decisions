@@ -21,20 +21,31 @@ class FailureKind(str, Enum):
     misconfigured = "misconfigured"        # e.g. unknown or retired model
     invalid_request = "invalid_request"
     refused = "refused"                    # vendor safety refusal
+    circuit_open = "circuit_open"          # skipped, the provider was not called
     unknown = "unknown"
 
 
 RETRYABLE = {FailureKind.timeout, FailureKind.rate_limited,
              FailureKind.unavailable, FailureKind.invalid_response}
 
+# Failures that count against a provider's health in the circuit breaker.
+UNHEALTHY = {FailureKind.timeout, FailureKind.rate_limited, FailureKind.unavailable,
+             FailureKind.auth, FailureKind.misconfigured}
+
+# Failures after which the vendor may have done, and billed, the work anyway.
+MAYBE_BILLED = {FailureKind.timeout, FailureKind.invalid_response, FailureKind.refused,
+                FailureKind.unavailable, FailureKind.unknown}
+
 # A refusal or rejected request is about the content, so asking a second vendor
 # would be shopping for a different answer. Unknown errors are not guessed at.
-FAILOVER_ELIGIBLE = RETRYABLE | {FailureKind.auth, FailureKind.misconfigured}
+FAILOVER_ELIGIBLE = RETRYABLE | {FailureKind.auth, FailureKind.misconfigured,
+                                 FailureKind.circuit_open}
 
 HTTP_STATUS = {
     FailureKind.timeout: 504,
     FailureKind.rate_limited: 503,
     FailureKind.unavailable: 503,
+    FailureKind.circuit_open: 503,
 }  # everything else: 502
 
 
@@ -58,6 +69,10 @@ class Attempt:
     outcome: str  # "ok" or a FailureKind value
     latency_ms: float
     detail: str = ""
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    # None = unknown: the call failed but the vendor may still bill it.
+    cost_usd: float | None = 0.0
 
     def as_dict(self) -> dict:
         return asdict(self)

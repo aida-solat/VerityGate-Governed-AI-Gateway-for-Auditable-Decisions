@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 
 from ..governance import ledger
 from ..schemas import CompletionRequest, CompletionResponse, DecisionOutcome, LedgerEntry
@@ -12,11 +12,19 @@ router = APIRouter(tags=["completion"])
 @router.post("/ai/complete", response_model=CompletionResponse)
 async def complete(
     req: CompletionRequest,
+    response: Response,
+    idempotency_key: str | None = Header(None, min_length=8, max_length=200),
     ctx: RequestContext = Depends(authorize(Permission.complete)),
     gateway: Gateway = Depends(get_gateway),
 ) -> CompletionResponse:
-    """Governed completion: routes, retrieves, evaluates, gates and records."""
-    return await gateway.complete(req, ctx.principal, ctx.db)
+    """Governed completion: routes, retrieves, evaluates, gates and records.
+
+    Send the same `Idempotency-Key` when retrying a request, to get its
+    decision instead of a second one."""
+    result, replayed = await gateway.complete(req, ctx.principal, ctx.db, idempotency_key)
+    if replayed:
+        response.headers["Idempotency-Replayed"] = "true"
+    return result
 
 
 @router.get("/decisions", response_model=list[LedgerEntry])

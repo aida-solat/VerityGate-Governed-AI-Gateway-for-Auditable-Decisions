@@ -64,12 +64,27 @@ class Settings(BaseSettings):
     anthropic_input_usd_per_mtok: float = Field(2.00, ge=0, allow_inf_nan=False)
     anthropic_output_usd_per_mtok: float = Field(10.00, ge=0, allow_inf_nan=False)
 
-    # Bounds on provider calls. The deadline covers every attempt, backoff and
-    # failover of one completion; the judge gets its own equal budget.
+    # Bounds on provider calls. The provider deadline covers every attempt,
+    # backoff and failover of one stage (generation, or the judge).
     provider_timeout_seconds: float = Field(30.0, gt=0, le=300, allow_inf_nan=False)
     provider_max_retries: int = Field(1, ge=0, le=5)
     provider_backoff_seconds: float = Field(0.25, ge=0, le=10, allow_inf_nan=False)
     provider_deadline_seconds: float = Field(60.0, gt=0, le=900, allow_inf_nan=False)
+
+    # The whole completion: queue, retrieval, generation and judge together.
+    request_deadline_seconds: float = Field(90.0, gt=0, le=900, allow_inf_nan=False)
+
+    # Circuit breaker per provider and model: open after this many failures in
+    # a row within the window, and probe again after the cooldown.
+    breaker_threshold: int = Field(5, ge=1, le=1000)
+    breaker_window_seconds: float = Field(60.0, gt=0, allow_inf_nan=False)
+    breaker_cooldown_seconds: float = Field(30.0, gt=0, allow_inf_nan=False)
+
+    # Concurrent completions in this process. Tenants have their own share and
+    # request rates in their configuration.
+    max_concurrent_completions: int = Field(16, ge=1, le=1000)
+    max_queued_completions: int = Field(32, ge=0, le=10_000)
+    max_queue_seconds: float = Field(5.0, gt=0, le=60, allow_inf_nan=False)
 
     # Failover sends the prompt and evidence to a second vendor, so it is
     # opt-in and further limited by each policy's `approved_providers`.

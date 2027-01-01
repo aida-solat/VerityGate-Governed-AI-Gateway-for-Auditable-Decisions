@@ -49,4 +49,6 @@ class OpenAIProvider(BaseProvider):
             cost_usd=estimate_cost(used_in, used_out, *self._prices),
             latency_ms=latency,
             tokens=used_in + used_out,
+            input_tokens=used_in,
+            output_tokens=used_out,
         )

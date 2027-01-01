@@ -10,9 +10,12 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from . import __version__, demo_data, migrate
 from .api import admin, complete, ledger, policies, review, session
 from .api.deps import demo_issuer, settings, store
+from .body_limit import BodyLimit
 from .db import LedgerUnavailable, SessionLocal, engine
 from .governance.checkpoints import CheckpointStale
 from .governance.ledger import ReleaseBlocked
+from .idempotency import IdempotencyConflict
+from .limits.admission import Overloaded
 from .providers.errors import ProviderSelectionError
 from .rag.base import RetrievalUnavailable
 from .security.demo_issuer import ISSUER
@@ -54,6 +57,7 @@ app = FastAPI(
     openapi_url="/openapi.json" if public_docs else None,
 )
 
+app.add_middleware(BodyLimit, default=64 * 1024, overrides={"/evidence/": 1024 * 1024})
 if settings.cors_origins:
     app.add_middleware(
         CORSMiddleware,
@@ -61,6 +65,7 @@ if settings.cors_origins:
         allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "X-VerityGate-Tenant",
                        "Idempotency-Key"],
+        expose_headers=["Retry-After", "Idempotency-Replayed"],
     )
 
 for module in (session, complete, review, ledger, policies, admin):
@@ -86,6 +91,21 @@ async def access_denied(_: Request, exc: AccessDenied) -> JSONResponse:
 @app.exception_handler(ProviderSelectionError)
 async def provider_selection_error(_: Request, exc: ProviderSelectionError) -> JSONResponse:
     return _error(422, "provider_selection", str(exc))
+
+
+@app.exception_handler(Overloaded)
+async def overloaded(_: Request, exc: Overloaded) -> JSONResponse:
+    return _error(exc.status, exc.reason, "Too many requests. Try again later.",
+                  headers={"Retry-After": str(exc.retry_after)})
+
+
+@app.exception_handler(IdempotencyConflict)
+async def idempotency_conflict(_: Request, exc: IdempotencyConflict) -> JSONResponse:
+    return _error(409, f"idempotency_{exc.reason}", {
+        "key_reused": "This key was used for a different request or under other access rights.",
+        "in_progress": "The first request with this key is still running.",
+        "evidence_changed": "The evidence of this decision changed. Ask again with a new key.",
+    }[exc.reason])
 
 
 @app.exception_handler(CompletionFailed)

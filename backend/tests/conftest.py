@@ -6,6 +6,7 @@ of `ledger_db` run only when TEST_POSTGRES_URL is set: it must be a superuser
 URL of an EMPTY, disposable database with pgvector available, because its
 `public` schema is dropped. Redis tests need TEST_REDIS_URL. CI sets both.
 """
+import asyncio
 import os
 import shutil
 import sqlite3
@@ -219,6 +220,12 @@ class ScriptedProvider(BaseProvider):
             step = await step()
         return ProviderResult(text=step, provider=self.profile.name, cost_usd=0.001,
                               latency_ms=1.0, tokens=1)
+
+
+def run_gateway(call):
+    """Run Gateway.complete and return the response without the replay flag."""
+    response, _ = asyncio.run(call)
+    return response
 
 
 def seeded_store():
