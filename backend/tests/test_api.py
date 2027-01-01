@@ -242,3 +242,19 @@ def test_unwritable_ledger_releases_nothing(olivia, ravi, monkeypatch):
 ])
 def test_bad_requests_are_refused(olivia, body):
     assert olivia.post("/ai/complete", json=body).status_code == 422
+
+
+def test_database_outage_is_a_structured_error(as_user, monkeypatch):
+    """Found by scripts/failure_drill.py: this was a bare 500."""
+    from sqlalchemy.exc import OperationalError
+
+    from app.security import directory
+
+    def down(*args):
+        raise OperationalError("SELECT secret_column", {"p": "secret-value"}, Exception("down"))
+
+    monkeypatch.setattr(directory, "principals", down)
+    for method, path, body in (("POST", "/ai/complete", {"prompt": "x"}), ("GET", "/me", None)):
+        r = as_user("olivia").request(method, path, json=body)
+        assert (r.status_code, r.json()["detail"]["error"]) == (503, "database_unavailable")
+        assert "secret" not in r.text

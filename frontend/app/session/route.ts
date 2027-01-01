@@ -4,11 +4,12 @@ import { BACKEND, DEMO_LOGIN, SESSION_COOKIE, crossSite, problem } from "@/lib/s
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-  if (!DEMO_LOGIN) return NextResponse.json({ demo: false, people: [] });
+export async function GET(request: NextRequest) {
+  if (!DEMO_LOGIN) return NextResponse.json({ demo: false, signed_in: true, people: [] });
+  const signed_in = request.cookies.has(SESSION_COOKIE);
   try {
     const response = await fetch(`${BACKEND}/demo/people`, { cache: "no-store" });
-    return NextResponse.json({ demo: true, people: response.ok ? await response.json() : [] });
+    return NextResponse.json({ demo: true, signed_in, people: response.ok ? await response.json() : [] });
   } catch {
     return problem(502, "api_unreachable", "The API does not answer.");
   }

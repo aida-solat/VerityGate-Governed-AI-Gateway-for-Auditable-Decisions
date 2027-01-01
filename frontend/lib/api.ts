@@ -246,7 +246,7 @@ export type Api = ReturnType<typeof apiFor>;
 
 export const session = {
   info: () =>
-    fetch("/session").then(read<{ demo: boolean; people: DemoPerson[] }>),
+    fetch("/session").then(read<{ demo: boolean; signed_in: boolean; people: DemoPerson[] }>),
   signIn: (subject: string) =>
     fetch("/session", {
       method: "POST",

@@ -7,6 +7,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from fastapi.routing import iter_route_contexts
 
 from app.api.deps import demo_issuer, verifier
 from app.main import app
@@ -150,8 +151,9 @@ def enforced():
         return ([own] if own else []) + [p for d in dependant.dependencies for p in permissions(d)]
 
     found = {}
-    for route in app.routes:
+    for route in iter_route_contexts(app.routes):
         for method in route.methods - {"HEAD"}:
+            # Plain Starlette routes (the API docs) have no dependencies.
             dependant = getattr(route, "dependant", None)
             found[(method, route.path)] = permissions(dependant) if dependant else []
     return found
@@ -163,6 +165,19 @@ def test_every_route_is_listed_with_the_permission_it_enforces():
     for key, permission in ROUTES.items():
         assert actual[key] == [permission], key
     assert all(actual[key] == [] for key in PUBLIC | IDENTITY_ONLY)
+
+
+def test_the_inventory_notices_an_unprotected_route():
+    """Guards the guard: it depends on framework internals."""
+    from fastapi import APIRouter
+    router = APIRouter(prefix="/temporary")
+    router.get("/open")(lambda: {})
+    before = len(app.router.routes)
+    app.include_router(router)
+    try:
+        assert enforced()[("GET", "/temporary/open")] == []
+    finally:
+        del app.router.routes[before:]
 
 
 BODIES = {"/ai/complete": {"prompt": "x"}, "/review/{decision_id}": {"decision": "reject"},
@@ -206,3 +221,14 @@ def test_demo_tokens_are_for_synthetic_users_only(client):
     given = client.post("/demo/token", json={"subject": "ana"}).json()
     me = client.get("/me", headers={"Authorization": f"Bearer {given['access_token']}"}).json()
     assert me["subject"] == "ana" and given["expires_in"] <= 900
+
+
+def test_allowlist_applies_even_to_the_issuers_own_keys():
+    """A key set may hold key types this API does not accept."""
+    key = rsa.generate_private_key(65537, 2048)
+    jwk = {**jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), True), "kid": "rsa",
+           "alg": "RS256"}
+    signed = token(key=key, alg="RS256", headers={"kid": "rsa"})
+    assert TokenVerifier(ISSUER, AUD, ["RS256"], StaticKeys({"keys": [jwk]})).verify(signed)
+    with pytest.raises(InvalidToken):
+        TokenVerifier(ISSUER, AUD, ["ES256"], StaticKeys({"keys": [jwk]})).verify(signed)

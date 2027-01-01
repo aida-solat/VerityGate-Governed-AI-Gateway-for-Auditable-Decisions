@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import __version__, demo_data, migrate
 from .api import admin, complete, ledger, policies, review, session
@@ -140,6 +141,14 @@ async def checkpoint_stale(_: Request, exc: CheckpointStale) -> JSONResponse:
 async def ledger_unavailable(_: Request, exc: LedgerUnavailable) -> JSONResponse:
     return _error(503, "ledger_unavailable",
                   "The action could not be recorded, so it was not performed.")
+
+
+@app.exception_handler(SQLAlchemyError)
+async def database_unavailable(_: Request, exc: SQLAlchemyError) -> JSONResponse:
+    # Membership is read from the database, so without it nobody is authorized.
+    # Driver messages can contain SQL and values: log the type only.
+    logger.error("database error: %s", type(exc).__name__)
+    return _error(503, "database_unavailable", "The database does not answer. Nothing was done.")
 
 
 @app.get("/health", tags=["meta"])

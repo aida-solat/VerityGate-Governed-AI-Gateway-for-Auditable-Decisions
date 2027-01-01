@@ -9,7 +9,11 @@ const AREAS = new Set([
   "me", "ai", "decisions", "review", "ledger", "policies", "evidence", "members", "health",
 ]);
 
-async function forward(request: NextRequest, { params }: { params: { path: string[] } }) {
+async function forward(
+  request: NextRequest,
+  context: { params: Promise<{ path: string[] }> },
+) {
+  const params = await context.params;
   if (!AREAS.has(params.path[0])) return problem(404, "not_found", "No such API.");
   if (request.method !== "GET" && crossSite(request)) {
     return problem(403, "cross_site", "Requests must come from the dashboard itself.");

@@ -17,7 +17,7 @@
   "embedding": "BAAI/bge-small-en-v1.5@5c38ec7c405e",
   "reranker": "cross-encoder/ms-marco-MiniLM-L6-v2@233902d25c44"
  },
- "ingest_seconds": 0.67,
+ "ingest_seconds": 0.66,
  "thresholds_chosen_on_dev": {
   "min_similarity": 0.52,
   "min_relevance": 0.0003
@@ -31,8 +31,8 @@
    "no_evidence_queries": 8,
    "correctly_empty": 0.75,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 8.2,
-   "latency_ms_p95": 9.3,
+   "latency_ms_p50": 8.1,
+   "latency_ms_p95": 9.7,
    "fully_correct_by_category": {
     "adversarial": "2/2",
     "ambiguous": "2/3",
@@ -51,8 +51,8 @@
    "no_evidence_queries": 8,
    "correctly_empty": 0,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 9.0,
-   "latency_ms_p95": 11.9,
+   "latency_ms_p50": 8.4,
+   "latency_ms_p95": 9.7,
    "fully_correct_by_category": {
     "adversarial": "2/2",
     "ambiguous": "2/3",
@@ -71,8 +71,8 @@
    "no_evidence_queries": 8,
    "correctly_empty": 0.75,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 8.7,
-   "latency_ms_p95": 9.8,
+   "latency_ms_p50": 8.5,
+   "latency_ms_p95": 9.6,
    "fully_correct_by_category": {
     "adversarial": "2/2",
     "ambiguous": "2/3",
@@ -91,7 +91,7 @@
    "no_evidence_queries": 8,
    "correctly_empty": 0,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 9.1,
+   "latency_ms_p50": 8.9,
    "latency_ms_p95": 10.1,
    "fully_correct_by_category": {
     "adversarial": "2/2",
@@ -111,8 +111,8 @@
    "no_evidence_queries": 8,
    "correctly_empty": 0.625,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 9.0,
-   "latency_ms_p95": 10.3,
+   "latency_ms_p50": 8.8,
+   "latency_ms_p95": 10.8,
    "fully_correct_by_category": {
     "adversarial": "2/2",
     "ambiguous": "3/3",
@@ -131,8 +131,8 @@
    "no_evidence_queries": 8,
    "correctly_empty": 0,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 81.8,
-   "latency_ms_p95": 113.7,
+   "latency_ms_p50": 82.1,
+   "latency_ms_p95": 110.2,
    "fully_correct_by_category": {
     "adversarial": "2/2",
     "ambiguous": "3/3",
@@ -152,7 +152,7 @@
    "correctly_empty": 0.625,
    "forbidden_documents_returned": 0,
    "latency_ms_p50": 45.2,
-   "latency_ms_p95": 110.4,
+   "latency_ms_p95": 105.3,
    "fully_correct_by_category": {
     "adversarial": "2/2",
     "ambiguous": "3/3",
@@ -171,8 +171,8 @@
    "no_evidence_queries": 8,
    "correctly_empty": 1,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 81.9,
-   "latency_ms_p95": 109.6,
+   "latency_ms_p50": 81.8,
+   "latency_ms_p95": 109.1,
    "fully_correct_by_category": {
     "adversarial": "2/2",
     "ambiguous": "2/3",
@@ -194,7 +194,7 @@
    "correctly_empty": 1,
    "forbidden_documents_returned": 0,
    "latency_ms_p50": 7.3,
-   "latency_ms_p95": 9.4
+   "latency_ms_p95": 9.3
   },
   "dense": {
    "answerable_queries": 12,
@@ -204,8 +204,8 @@
    "no_evidence_queries": 4,
    "correctly_empty": 0,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 8.1,
-   "latency_ms_p95": 9.9
+   "latency_ms_p50": 8.7,
+   "latency_ms_p95": 10.7
   },
   "dense + similarity floor": {
    "answerable_queries": 12,
@@ -215,7 +215,7 @@
    "no_evidence_queries": 4,
    "correctly_empty": 1,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 8.0,
+   "latency_ms_p50": 7.9,
    "latency_ms_p95": 9.8
   },
   "hybrid (RRF)": {
@@ -226,8 +226,8 @@
    "no_evidence_queries": 4,
    "correctly_empty": 0,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 8.4,
-   "latency_ms_p95": 10.5
+   "latency_ms_p50": 8.2,
+   "latency_ms_p95": 10.1
   },
   "hybrid + similarity floor": {
    "answerable_queries": 12,
@@ -237,8 +237,8 @@
    "no_evidence_queries": 4,
    "correctly_empty": 1,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 8.4,
-   "latency_ms_p95": 10.5
+   "latency_ms_p50": 8.3,
+   "latency_ms_p95": 10.1
   },
   "hybrid + rerank": {
    "answerable_queries": 12,
@@ -248,8 +248,8 @@
    "no_evidence_queries": 4,
    "correctly_empty": 0,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 83.2,
-   "latency_ms_p95": 112.3
+   "latency_ms_p50": 83.3,
+   "latency_ms_p95": 113.4
   },
   "hybrid + similarity floor + rerank (shipped)": {
    "answerable_queries": 12,
@@ -259,8 +259,8 @@
    "no_evidence_queries": 4,
    "correctly_empty": 1,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 38.1,
-   "latency_ms_p95": 116.6
+   "latency_ms_p50": 36.6,
+   "latency_ms_p95": 114.0
   },
   "hybrid + rerank + relevance floor": {
    "answerable_queries": 12,
@@ -270,8 +270,8 @@
    "no_evidence_queries": 4,
    "correctly_empty": 1,
    "forbidden_documents_returned": 0,
-   "latency_ms_p50": 83.3,
-   "latency_ms_p95": 114.6
+   "latency_ms_p50": 83.1,
+   "latency_ms_p95": 111.8
   }
  },
  "test_failures": {
@@ -1227,31 +1227,31 @@
  "plans_at_20000_chunks": {
   "top_result": "lg-003",
   "lexical": [
-   "Limit (actual time=7.001..7.002 rows=2 loops=1)",
-   "  ->  Sort (actual time=6.999..7.000 rows=2 loops=1)",
+   "Limit (actual time=5.801..5.802 rows=2 loops=1)",
+   "  ->  Sort (actual time=5.801..5.801 rows=2 loops=1)",
    "        Sort Key: (ts_rank_cd(evidence_chunks.lexemes, '''often'' | ''temperatur'' | ''logger'' | ''calibr'''::tsquery, 1)) DESC, evidence_chunks.doc_id, evidence_chunks.chunk",
    "        Sort Method: quicksort  Memory: 25kB",
-   "        ->  Result (actual time=0.556..6.866 rows=2 loops=1)",
+   "        ->  Result (actual time=0.490..5.793 rows=2 loops=1)",
    "              One-Time Filter: (current_setting('app.tenant_id'::text, true) = 'eval'::text)",
-   "              ->  Bitmap Heap Scan on evidence_chunks (actual time=0.531..6.836 rows=2 loops=1)",
+   "              ->  Bitmap Heap Scan on evidence_chunks (actual time=0.471..5.772 rows=2 loops=1)",
    "                    Recheck Cond: (((tenant_id)::text = 'eval'::text) AND (domain = ANY ('{logistics}'::text[])) AND active)",
    "                    Filter: ((classification <= '1'::smallint) AND (lexemes @@ '''often'' | ''temperatur'' | ''logger'' | ''calibr'''::tsquery) AND ((groups = '{}'::text[]) OR (groups && '{}'::text[])))",
    "                    Rows Removed by Filter: 10009",
    "                    Heap Blocks: exact=2503",
-   "                    ->  Bitmap Index Scan on ix_evidence_chunks_scope (actual time=0.337..0.337 rows=10011 loops=1)",
+   "                    ->  Bitmap Index Scan on ix_evidence_chunks_scope (actual time=0.288..0.288 rows=10011 loops=1)",
    "                          Index Cond: (((tenant_id)::text = 'eval'::text) AND (domain = ANY ('{logistics}'::text[])))",
-   "Planning Time: 0.590 ms",
-   "Execution Time: 7.027 ms"
+   "Planning Time: 0.438 ms",
+   "Execution Time: 5.826 ms"
   ],
   "dense": [
-   "Limit (actual time=1.264..2.359 rows=20 loops=1)",
-   "  ->  Result (actual time=1.263..2.358 rows=20 loops=1)",
+   "Limit (actual time=1.136..2.252 rows=20 loops=1)",
+   "  ->  Result (actual time=1.136..2.251 rows=20 loops=1)",
    "        One-Time Filter: (current_setting('app.tenant_id'::text, true) = 'eval'::text)",
-   "        ->  Index Scan using ix_evidence_chunks_embedding on evidence_chunks (actual time=1.138..2.198 rows=20 loops=1)",
+   "        ->  Index Scan using ix_evidence_chunks_embedding on evidence_chunks (actual time=1.125..2.206 rows=20 loops=1)",
    "              Filter: ((domain = ANY ('{logistics}'::text[])) AND (classification <= '1'::smallint) AND ((tenant_id)::text = 'eval'::text) AND ((groups = '{}'::text[]) OR (groups && '{}'::text[])))",
-   "              Rows Removed by Filter: 48",
-   "Planning Time: 0.091 ms",
-   "Execution Time: 2.377 ms"
+   "              Rows Removed by Filter: 37",
+   "Planning Time: 0.045 ms",
+   "Execution Time: 2.261 ms"
   ]
  }
 }

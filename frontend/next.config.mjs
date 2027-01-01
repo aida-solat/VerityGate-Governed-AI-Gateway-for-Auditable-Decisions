@@ -1,6 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
+  // No images are optimized here, so the image endpoint only adds attack surface.
+  images: { unoptimized: true },
   async headers() {
     return [
       {

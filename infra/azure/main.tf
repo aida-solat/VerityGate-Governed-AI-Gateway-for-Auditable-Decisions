@@ -98,7 +98,31 @@ resource "azurerm_container_app" "backend" {
 
       env {
         name  = "DATABASE_URL"
-        value = "postgresql+psycopg://veritygate:${var.db_password}@${azurerm_postgresql_flexible_server.main.fqdn}/veritygate?sslmode=require"
+        value = "postgresql+psycopg://veritygate_app:${var.app_db_password}@${azurerm_postgresql_flexible_server.main.fqdn}/veritygate?sslmode=require"
+      }
+      env {
+        name  = "DEPLOYMENT_PROFILE"
+        value = "shared"
+      }
+      env {
+        name  = "RETRIEVAL_BACKEND"
+        value = "postgres"
+      }
+      env {
+        name  = "MODELS_DIR"
+        value = "/models"
+      }
+      env {
+        name  = "AUTH_ISSUER"
+        value = var.auth_issuer
+      }
+      env {
+        name  = "AUTH_AUDIENCE"
+        value = var.auth_audience
+      }
+      env {
+        name  = "AUTH_JWKS_URL"
+        value = var.auth_jwks_url
       }
       env {
         name  = "REDIS_URL"

@@ -1,6 +1,8 @@
 .env*
 *.db*
-.venv
-.pytest_cache
-**/__pycache__
-.DS_Store
+*.sqlite*
+__pycache__/
+.pytest_cache/
+tests/
+.venv/
+*.pem

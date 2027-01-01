@@ -36,6 +36,7 @@ export default function Dashboard() {
   const load = useCallback(async () => {
     try {
       const info = await session.info();
+      if (!info.signed_in) return setState({ kind: "signed_out", ...info });
       try {
         const me = await apiFor(null).me();
         setTenantId((current) =>

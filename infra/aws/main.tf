@@ -140,7 +140,16 @@ resource "aws_ecs_task_definition" "backend" {
     essential    = true
     portMappings = [{ containerPort = 8009, protocol = "tcp" }]
     environment = [
-      { name = "DATABASE_URL", value = "postgresql+psycopg://${aws_db_instance.postgres.username}:${var.db_password}@${aws_db_instance.postgres.endpoint}/${aws_db_instance.postgres.db_name}" },
+      # The runtime role, not the owner: create it and run `python -m app.migrate`
+      # as the owner before the first deployment.
+      { name = "DATABASE_URL", value = "postgresql+psycopg://veritygate_app:${var.app_db_password}@${aws_db_instance.postgres.endpoint}/${aws_db_instance.postgres.db_name}?sslmode=require" },
+      { name = "DEPLOYMENT_PROFILE", value = "shared" },
+      { name = "RETRIEVAL_BACKEND", value = "postgres" },
+      # The image needs the pinned model files at this path.
+      { name = "MODELS_DIR", value = "/models" },
+      { name = "AUTH_ISSUER", value = var.auth_issuer },
+      { name = "AUTH_AUDIENCE", value = var.auth_audience },
+      { name = "AUTH_JWKS_URL", value = var.auth_jwks_url },
       { name = "REDIS_URL", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/0" },
       { name = "OTEL_ENABLED", value = "true" },
       { name = "OTEL_EXPORTER_ENDPOINT", value = var.otel_endpoint },
