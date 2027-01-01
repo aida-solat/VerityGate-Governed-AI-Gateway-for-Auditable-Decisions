@@ -109,6 +109,11 @@ class Settings(BaseSettings):
     # reference: small in-memory keyword store for the demo and tests.
     # postgres: persistent lexical + dense retrieval (pgvector).
     retrieval_backend: Literal["reference", "postgres"] = "reference"
+    models_dir: str = "../.models"
+    reranker_enabled: bool = True
+    retrieval_top_k: int = Field(3, ge=1, le=20)
+    # Chosen on the dev split of evaluation/retrieval. See docs/RETRIEVAL.md.
+    retrieval_min_similarity: float = Field(0.52, ge=0, le=1, allow_inf_nan=False)
     # Evidence sent to a provider. Chunks that do not fit are not cited either.
     context_max_chars: int = Field(12_000, ge=500, le=200_000)
 

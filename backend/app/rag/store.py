@@ -16,7 +16,7 @@ from ..core.embeddings import cosine, embed
 from ..core.hashing import stable_hash
 from ..schemas import Citation
 from ..security.access import AccessScope
-from .base import DocumentInfo, DocumentInput, Prepared, Published
+from .base import DocumentInfo, DocumentInput, Prepared, Published, SearchResult
 
 TOP_K = 3
 
@@ -69,8 +69,8 @@ class ReferenceStore:
                 and c.classification.value <= scope.clearance
                 and (not c.groups or bool(set(c.groups) & set(scope.groups))))
 
-    def search(self, db: Session, scope: AccessScope, query: str,
-               domain: str) -> list[Citation]:
+    def search(self, db: Session, scope: AccessScope, query: str, domain: str,
+               allow_degraded: bool = False) -> SearchResult:
         vector = embed(query)
         words = set(query.lower().split())
         scored = []
@@ -81,12 +81,12 @@ class ReferenceStore:
             score = round(0.6 * cosine(vector, doc.vector) + 0.4 * overlap, 4)
             if score > 0:
                 scored.append((-score, doc.doc_id, doc))
-        return [
+        return SearchResult([
             Citation(doc_id=doc.doc_id, revision=doc.revision, snippet=doc.content.text,
                      score=-negative, source=doc.content.source,
                      content_hash=stable_hash(doc.content.text))
             for negative, _, doc in sorted(scored, key=lambda s: s[:2])[:TOP_K]
-        ]
+        ], self.corpus_version(db, scope.tenant_id), "reference")
 
     def still_citable(self, db: Session, scope: AccessScope,
                       citations: list[Citation]) -> bool:

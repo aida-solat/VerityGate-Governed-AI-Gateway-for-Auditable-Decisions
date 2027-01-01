@@ -34,6 +34,9 @@ class DomainPolicy(BaseModel):
     # Live providers allowed to receive this domain's prompts. None = any
     # configured provider. Applies to routing, forced selection and failover.
     approved_providers: Optional[list[Phrase]] = None
+    # If the embedding model or reranker fails, use what is left and say so.
+    # Otherwise the request fails: weaker evidence is not silently accepted.
+    allow_degraded_retrieval: bool = False
     # Similar-but-not-identical prompts may share a cached answer. Honoured for
     # low-risk requests in the demo profile only. Everything else is exact.
     semantic_cache: bool = False

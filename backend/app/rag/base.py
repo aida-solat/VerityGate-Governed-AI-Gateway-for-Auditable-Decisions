@@ -61,6 +61,14 @@ class Published:
     changed: bool  # False when the same content was already active
 
 
+@dataclass(frozen=True)
+class SearchResult:
+    citations: list[Citation]      # best first
+    corpus_version: str            # of the snapshot that was searched
+    method: str                    # e.g. "lexical+dense+rerank"
+    degraded: list[str] = field(default_factory=list)  # parts that failed
+
+
 class EvidenceStore(Protocol):
     name: str
 
@@ -69,10 +77,11 @@ class EvidenceStore(Protocol):
 
     def corpus_version(self, db: Session, tenant_id: str) -> str: ...
 
-    def search(self, db: Session, scope: AccessScope, query: str,
-               domain: str) -> list[Citation]:
-        """Chunks the scope may see, best first. Access rules apply before any
-        text is scored, reranked or returned."""
+    def search(self, db: Session, scope: AccessScope, query: str, domain: str,
+               allow_degraded: bool = False) -> SearchResult:
+        """Search the chunks the scope may see. Access rules apply before any
+        text is scored, reranked or returned. If a part of the search fails,
+        raise RetrievalUnavailable unless `allow_degraded`."""
 
     def still_citable(self, db: Session, scope: AccessScope,
                       citations: list[Citation]) -> bool:

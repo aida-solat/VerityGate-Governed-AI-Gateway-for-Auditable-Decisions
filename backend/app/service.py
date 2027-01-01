@@ -39,7 +39,7 @@ from .providers.base import BaseProvider
 from .providers.errors import ProviderFailure
 from .providers.prompts import SYSTEM_PROMPT
 from .providers.router import ProviderRouter
-from .rag.base import EvidenceStore, RetrievalUnavailable, build_context
+from .rag.base import EvidenceStore, RetrievalUnavailable, SearchResult, build_context
 from .schemas import (
     CacheProvenance,
     Citation,
@@ -179,7 +179,8 @@ class Gateway:
                                       "attempts": []}
         else:
             try:
-                response, raw_output, provenance["provider"] = await self._generate(
+                (response, raw_output, provenance["provider"],
+                 provenance["retrieval"]) = await self._generate(
                     req, domain, risk, plan, policy, approved, principal, db)
             except ProviderFailure as exc:
                 await self._fail(db, principal, decision_id, req, domain, risk, provenance,
@@ -227,8 +228,13 @@ class Gateway:
 
         LATENCY.observe(response.latency_ms)
         GATE_OUTCOMES.labels(status=response.status.value).inc()
+        searched = provenance.get("retrieval", {})
         if (self.settings.cache_enabled and not response.cached
-                and response.status == GateStatus.allowed):
+                and response.status == GateStatus.allowed
+                # Not under a key that describes another corpus, and not if
+                # part of the search was down.
+                and searched.get("corpus_version", corpus_version) == corpus_version
+                and not searched.get("degraded")):
             await run_in_threadpool(
                 self.cache.put, req.prompt, response.model_dump(mode="json"), scope,
                 principal.tenant_id)
@@ -297,11 +303,16 @@ class Gateway:
     async def _generate(
         self, req: CompletionRequest, domain: str, risk: RiskLevel, plan: list[BaseProvider],
         policy: DomainPolicy, approved: list[str] | None, principal: Principal, db: Session,
-    ) -> tuple[CompletionResponse, str, dict[str, Any]]:
+    ) -> tuple[CompletionResponse, str, dict[str, Any], dict[str, Any]]:
         citations: list[Citation] = []
+        retrieval: dict[str, Any] = {"method": "off", "degraded": []}
         if req.use_rag:
-            citations = await run_in_threadpool(
-                self._search, db, principal, req.prompt, domain)
+            found = await run_in_threadpool(
+                self._search, db, principal, req.prompt, domain,
+                policy.allow_degraded_retrieval)
+            citations = found.citations
+            retrieval = {"method": found.method, "degraded": found.degraded,
+                         "corpus_version": found.corpus_version}
         # Cite only what the provider was actually shown.
         context, citations = build_context(citations, self.settings.context_max_chars)
 
@@ -342,12 +353,12 @@ class Gateway:
             "model": provider.model,
             "failed_over": provider is not plan[0],
             "attempts": [a.as_dict() for a in attempts],
-        }
+        }, retrieval
 
-    def _search(self, db: Session, principal: Principal, prompt: str,
-                domain: str) -> list[Citation]:
+    def _search(self, db: Session, principal: Principal, prompt: str, domain: str,
+                allow_degraded: bool) -> SearchResult:
         try:
-            return self.store.search(db, principal.scope, prompt, domain)
+            return self.store.search(db, principal.scope, prompt, domain, allow_degraded)
         finally:
             db.rollback()
 
