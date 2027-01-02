@@ -75,10 +75,10 @@ On an 8-core Apple M2, with synthetic data and the mock model. The [reports](eva
 
 | Load, 2 API workers | Answers per second | p95 |
 | --- | --- | --- |
-| New questions, 8 clients | 67 | 162 ms |
-| Cached answers, 8 clients | 435 | 22 ms |
+| New questions, 8 clients | 65 | 171 ms |
+| Cached answers, 8 clients | 366 | 34 ms |
 
-These show gateway overhead, not model latency or the capacity of a deployment. Read [how retrieval was measured](docs/RETRIEVAL.md).
+The load test ran three times, and the report has the middle run. New questions ranged from 65 to 67 per second and cached answers from 334 to 369. These show gateway overhead, not model latency or the capacity of a deployment. Read [how retrieval was measured](docs/RETRIEVAL.md).
 
 ## Documentation
 

@@ -47,7 +47,8 @@ Work toward 1.3. Both components report `1.3.0-dev`. **The API changes incompati
 
 ### Changed
 
-- Cache matching is exact, per tenant and per access rights.
+- Cache matching is exact, per tenant and per access rights. Each hit is compared with its source
+  and its question, which costs about a sixth of the throughput of cached answers.
 - Retries, timeouts and failover share one request deadline.
 - Next.js 15.5, React 19, FastAPI 0.170 and OpenTelemetry 1.46, because the previous versions had
   known vulnerabilities.

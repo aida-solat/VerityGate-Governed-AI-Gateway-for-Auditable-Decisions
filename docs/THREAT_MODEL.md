@@ -25,7 +25,7 @@ What the code defends against, how that was checked, and what remains. "Tested" 
 | Edited ledger | Hash chain and cross-check of every column and text. The API's role cannot update or delete events. | |
 | Rebuilt or truncated ledger | Signed checkpoints, verified by a separate program. | Events after the newest checkpoint. Checkpoints are only as independent as where the signer runs. A stolen retired key can backdate. False events are recorded faithfully. |
 | Poisoned or stolen cache | An entry must match its source decision in the same tenant. | Redis holds answers and evidence in plain text. Restrict access to it. |
-| Overload, or one tenant crowding out others | Body limits, rates, daily quota, concurrency shares, bounded queue. In the load test, the quiet tenant was never refused. | Its requests took about four times as long, because retrieval shares the CPU. Unauthenticated requests are not rate limited. |
+| Overload, or one tenant crowding out others | Body limits, rates, daily quota, concurrency shares, bounded queue. In the load test, the quiet tenant was never refused. | Its requests took three to six times as long in three runs, because retrieval shares the CPU. Unauthenticated requests are not rate limited. |
 | Provider failure or runaway cost | Deadline, retry limits, breaker, quotas. Unknown costs are counted. | There is no spending cap in currency. |
 | Cross-site requests to the dashboard | HttpOnly, SameSite=Strict cookie and an Origin check. Only listed API paths are forwarded. | There is no content security policy. |
 | Vulnerable dependencies | On 1 January 2027 `pip-audit` and `pnpm audit --prod` reported none. | The lint toolchain had 29 advisories. It is not in the runtime image. Container base images were not scanned. |
