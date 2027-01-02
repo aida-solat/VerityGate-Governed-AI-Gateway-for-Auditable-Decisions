@@ -7,7 +7,7 @@ VerityGate is a gateway between applications and language models. It decides whe
 
 Each company (tenant) has its own people, evidence, policies and ledger. An answer is checked against that company's evidence and policy, and nothing is returned before the decision is recorded.
 
-![Dashboard of an auditor: chain status, decisions, and one expanded decision with its original gate result, reviewer, policy version and evidence](docs/assets/dashboard.png)
+![Dashboard of an auditor: chain status, decisions, and one expanded decision with its original gate result, reviewer, applied policies, evidence and the reviewer's note](docs/assets/dashboard.png)
 
 Built and designed by [Deciwa](https://github.com/aida-solat). The latest release is [v1.2.1](docs/RELEASE_NOTES_v1.2.1.md). This tree is unreleased work toward 1.3, which changes the API. See the [changelog](CHANGELOG.md).
 
