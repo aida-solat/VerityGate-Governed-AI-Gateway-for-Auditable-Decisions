@@ -17,7 +17,7 @@ from sqlalchemy import (
     event,
     text,
 )
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DataError, DBAPIError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from .config import get_settings
@@ -308,6 +308,9 @@ def ledger_write(db: Session) -> Iterator[Session]:
             raise RuntimeError(f"ledger writes are not supported on {dialect}")
         yield db
         db.commit()
+    except DataError:  # a value the database cannot store, not an outage
+        db.rollback()
+        raise
     except DBAPIError as exc:
         db.rollback()
         raise LedgerUnavailable("ledger write failed") from exc

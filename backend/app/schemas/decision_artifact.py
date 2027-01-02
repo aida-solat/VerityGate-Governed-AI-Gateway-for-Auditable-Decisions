@@ -7,6 +7,7 @@ from .evaluation_result import EvaluationResult
 
 MAX_PROMPT = 8_000
 MAX_METADATA = 4_000
+MAX_DEPTH = 20
 
 
 class CompletionRequest(BaseModel):
@@ -31,6 +32,12 @@ class CompletionRequest(BaseModel):
     def _bounded(cls, value: dict) -> dict:
         if len(str(value)) > MAX_METADATA:
             raise ValueError(f"metadata is limited to {MAX_METADATA} characters")
+        level: list = [value]
+        for _ in range(MAX_DEPTH):
+            level = [child for item in level if isinstance(item, (dict, list))
+                     for child in (item.values() if isinstance(item, dict) else item)]
+        if level:
+            raise ValueError(f"metadata is limited to {MAX_DEPTH} levels")
         return value
 
     @field_validator("prompt")

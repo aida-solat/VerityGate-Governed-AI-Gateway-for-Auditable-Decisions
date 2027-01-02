@@ -1,12 +1,14 @@
 import hmac
+import json
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DataError, SQLAlchemyError
 
 from . import __version__, demo_data, migrate
 from .api import admin, complete, ledger, policies, review, session
@@ -80,6 +82,21 @@ def _error(status: int, error: str, message: str, headers: dict | None = None,
            **extra) -> JSONResponse:
     return JSONResponse(status_code=status, headers=headers,
                         content={"detail": {"error": error, "message": message, **extra}})
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_input(_: Request, exc: RequestValidationError) -> Response:
+    """FastAPI's list format without the refused values. Echoing them fails if
+    they are what JSON or UTF-8 cannot express, such as NaN or half an emoji."""
+    problems = [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
+    return Response(json.dumps({"detail": problems}), status_code=422,
+                    media_type="application/json")
+
+
+@app.exception_handler(DataError)
+async def unusable_value(_: Request, exc: DataError) -> JSONResponse:
+    logger.info("refused a value the database cannot store: %s", type(exc.orig).__name__)
+    return _error(422, "invalid_value", "A value cannot be stored. Nothing was done.")
 
 
 @app.exception_handler(AccessDenied)

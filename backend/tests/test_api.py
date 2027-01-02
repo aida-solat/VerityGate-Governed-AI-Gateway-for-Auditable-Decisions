@@ -243,6 +243,44 @@ def test_bad_requests_are_refused(olivia, body):
     assert olivia.post("/ai/complete", json=body).status_code == 422
 
 
+HALF = "\\ud800"  # half of a surrogate pair, valid in JSON and not in UTF-8
+
+
+@pytest.mark.parametrize("who,method,path,body", [
+    ("olivia", "POST", "/ai/complete", '{"prompt": "%s"}' % HALF),
+    ("olivia", "POST", "/ai/complete", '{"prompt": "x", "%s": 1}' % HALF),
+    ("olivia", "POST", "/ai/complete", '{"prompt": "x", "risk_level": NaN}'),
+    ("olivia", "POST", "/ai/complete", '{"prompt": "x", "metadata": {"a": %s1%s}}' % (
+        "[" * 300, "]" * 300)),
+    ("adam", "PUT", "/members/someone", '{"roles": ["operator"], "groups": ["%s"]}' % HALF),
+    ("adam", "PUT", "/evidence/odd", '{"title": "%s", "source": "s", "domain": "default", '
+                                     '"classification": 1, "text": "x"}' % HALF),
+    ("ana", "GET", "/ledger/events?after_seq=99999999999999999999", None),
+    ("ana", "GET", "/ledger/verify?seq=99999999999999999999&event_hash=x", None),
+])
+def test_odd_input_is_refused_and_not_a_crash(as_user, who, method, path, body):
+    r = as_user(who).request(method, path, content=body)
+    assert r.status_code == 422 and r.json()["detail"][0]["msg"]
+    assert "input" not in r.json()["detail"][0]
+
+
+def test_values_the_database_cannot_store_are_no_outage(ledger_db, as_user, monkeypatch):
+    from sqlalchemy.exc import DataError
+
+    from app.db import ledger_write
+    from app.security import directory
+    with ledger_db.session() as db, pytest.raises(DataError), ledger_write(db):
+        raise DataError("INSERT secret", {}, ValueError("NUL"))
+
+    def refuse(*args, **kwargs):
+        raise DataError("INSERT secret", {}, ValueError("NUL"))
+
+    monkeypatch.setattr(directory, "put_member", refuse)
+    r = as_user("adam").put("/members/nul", json={"roles": ["operator"]})
+    assert (r.status_code, r.json()["detail"]["error"]) == (422, "invalid_value")
+    assert "secret" not in r.text
+
+
 def test_database_outage_is_a_structured_error(as_user, monkeypatch):
     """Found by scripts/failure_drill.py: this was a bare 500."""
     from sqlalchemy.exc import OperationalError

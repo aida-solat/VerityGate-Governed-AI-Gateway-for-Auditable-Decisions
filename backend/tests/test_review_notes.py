@@ -180,3 +180,65 @@ def test_reading_a_note_does_not_count_as_opening_the_answer(ledger_db):
         ledger.record_event(db, ravi, "review_access", {"fields": ["review_note"]}, "d1")
         with pytest.raises(ledger.ReviewConflict, match="content_not_opened"):
             ledger.record_review(db, ravi, "d1", ReviewRequest(decision="reject"), lambda *_: None)
+
+
+# --- Access that ends while a review waits for the ledger ------------------
+
+@pytest.mark.parametrize("change", [{"active": False}, {"clearance": 0}, {"roles": ["auditor"]}])
+@pytest.mark.parametrize("step", ["open", "decide", "note"])
+def test_reviewers_who_lost_access_meanwhile_get_nothing(ledger_db, change, step):
+    from app.db import ledger_write
+    from app.security import directory
+    from app.security.access import Classification, Role
+    from app.security.demo_issuer import ISSUER
+    with ledger_db.session() as db:
+        record(db, ledger_db.principal(), 1)
+    ravi = ledger_db.principal("ravi")
+    reject = ReviewRequest(decision="reject", note=NOTE)
+    with ledger_db.session(subject="ravi") as db:
+        if step != "open":
+            ledger.open_for_review(db, ravi, "d1", lambda *_: True)
+        if step == "note":
+            ledger.record_review(db, ravi, "d1", reject, lambda *_: None)
+    with ledger_db.session(subject="adam") as db, ledger_write(db):
+        directory.put_member(db, ISSUER, "ravi", active=change.get("active", True),
+                             roles=[Role(r) for r in change.get("roles", ["reviewer"])],
+                             clearance=Classification(change.get("clearance", 2)),
+                             groups=["credit-risk"])
+    with ledger_db.session(subject="ravi") as db:
+        before = len(ledger.list_events(db))
+        with pytest.raises(directory.AccessDenied, match="authorization_changed"):
+            if step == "open":
+                ledger.open_for_review(db, ravi, "d1", lambda *_: True)
+            elif step == "decide":
+                ledger.record_review(db, ravi, "d1", reject, lambda *_: None)
+            else:
+                ledger.read_note(db, ravi, "d1", lambda *_: True)
+        assert len(ledger.list_events(db)) == before
+
+
+def test_the_longest_waiting_case_comes_first(as_user, monkeypatch):
+    original = ledger.list_entries
+    monkeypatch.setattr(ledger, "list_entries", lambda db, **kw: original(db, **{**kw, "limit": 2}))
+    for n in range(3):
+        as_user("olivia").post("/ai/complete", json={
+            "prompt": f"{GROUNDED} ({n})", "domain": "underwriting", "risk_level": "high"})
+    monkeypatch.undo()
+    everything = as_user("ravi").get("/review/queue").json()
+    times = [e["created_at"] for e in everything]
+    assert times == sorted(times) and len(times) >= 3
+    monkeypatch.setattr(ledger, "list_entries", lambda db, **kw: original(db, **{**kw, "limit": 2}))
+    assert as_user("ravi").get("/review/queue").json() == everything[:2]
+
+
+def test_a_case_that_was_opened_very_often_keeps_its_history(as_user):
+    held = as_user("olivia").post("/ai/complete", json={
+        "prompt": GROUNDED, "domain": "underwriting", "risk_level": "high"}).json()
+    path, ravi = f"/review/{held['decision_id']}", as_user("ravi")
+    for _ in range(101):
+        ravi.post(f"{path}/open")
+    ravi.post(path, json={"decision": "approve"})
+    events = as_user("ana").get(f"/ledger/{held['decision_id']}/events").json()
+    assert len(events) == 103 and events[-1]["event_type"] == "review"
+    outcome = as_user("olivia").get(f"/decisions/{held['decision_id']}").json()
+    assert outcome["receipt"]["seq"] == events[-1]["seq"]

@@ -27,13 +27,6 @@ class MemberView(MemberInput):
     version: int
 
 
-def _recheck(ctx: RequestContext) -> None:
-    """Call inside `ledger_write`. Waiting for the lock, or embedding a long
-    document, leaves time for this member's access to be withdrawn."""
-    if not directory.still_authorized(ctx.db, ctx.principal):
-        raise directory.AccessDenied("authorization_changed")
-
-
 def _view(m: Membership) -> MemberView:
     import json
     return MemberView(subject=m.subject, roles=json.loads(m.roles), active=m.active,
@@ -59,7 +52,7 @@ def put_member(
     if subject == ctx.principal.identity.subject:
         raise HTTPException(status_code=409, detail="you cannot change your own membership")
     with ledger_write(ctx.db):
-        _recheck(ctx)
+        directory.recheck(ctx.db, ctx.principal)
         row = directory.put_member(
             ctx.db, ctx.principal.identity.issuer, subject, roles=member.roles,
             clearance=member.clearance, groups=member.groups, active=member.active)
@@ -96,7 +89,7 @@ def publish_evidence(
     try:
         prepared = gateway.store.prepare(document)
         with ledger_write(ctx.db):
-            _recheck(ctx)
+            directory.recheck(ctx.db, ctx.principal)
             result = gateway.store.publish(ctx.db, ctx.principal.tenant_id, doc_id, prepared)
             if result.changed:
                 ledger.append(ctx.db, "evidence_published", {
@@ -123,7 +116,7 @@ def revoke_evidence(
     """Withdraw a document from retrieval at once. Past citations keep their
     content digest in the ledger."""
     with ledger_write(ctx.db):
-        _recheck(ctx)
+        directory.recheck(ctx.db, ctx.principal)
         changed = gateway.store.revoke(ctx.db, ctx.principal.tenant_id, doc_id)
         if changed:
             ledger.append(ctx.db, "evidence_revoked", {"doc_id": doc_id},

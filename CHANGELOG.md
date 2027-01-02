@@ -74,6 +74,12 @@ Defects of earlier 1.3 builds, which were never released:
 - Publishing, withdrawing and member changes did not check again whether the administrator still had
   the right when they took effect.
 - Withdrawing evidence in the dashboard had no confirmation.
+- Opening, deciding and reading a note did not check again whether the reviewer still had access
+  after waiting for the ledger.
+- A cached answer was compared with its source decision, but not with the question. Someone who can
+  write to the cache could have moved one answer to another question.
+- The review queue left out the longest waiting cases beyond 100. It now starts with them.
+- Some malformed input ended in a bare 500, and the dashboard's proxy followed `..` in paths.
 - The documentation miscounted the retrieval questions: 18 dev and 42 test, not 17 and 43. No score changed.
 
 Defects of v1.2.1:

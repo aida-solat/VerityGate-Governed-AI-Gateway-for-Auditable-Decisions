@@ -32,7 +32,7 @@ export function ReviewPanel({ api, onError }: PanelProps) {
   return (
     <div className="space-y-6">
       <Card>
-        <Heading>Waiting for review ({queue.data?.length ?? 0})</Heading>
+        <Heading>Waiting for review ({queue.data?.length ?? 0}{queue.data?.length === 100 && "+"})</Heading>
         <p className="mb-3 text-xs text-slate-500">
           Opening an item shows the withheld answer and records that you read it.
         </p>

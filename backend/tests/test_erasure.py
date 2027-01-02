@@ -69,8 +69,8 @@ def test_text_erased_during_a_cache_hit_is_not_released(ledger_db, make_gateway)
     made, _ = ask(gateway, ledger_db)
     original = ledger.cached_answer_matches_source
 
-    def check_then_erase(db, response):
-        valid = original(db, response)
+    def check_then_erase(db, *args):
+        valid = original(db, *args)
         db.rollback()
         erase(ledger_db, made.decision_id)
         return valid

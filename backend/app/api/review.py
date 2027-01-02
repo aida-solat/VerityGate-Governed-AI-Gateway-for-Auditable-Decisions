@@ -41,13 +41,14 @@ def _not_found() -> HTTPException:
 
 @router.get("/queue", response_model=list[QueueItem])
 def review_queue(ctx: RequestContext = Depends(authorize(Permission.review))) -> list[QueueItem]:
-    """Decisions waiting for a person. Shows why, not what was said."""
+    """Decisions waiting for a person, the longest waiting first, up to 100.
+    Shows why, not what was said."""
     return [
         QueueItem(**e.model_dump(include=set(QueueItem.model_fields)),
                   failed_checks=e.provenance["evaluation"]["failed_checks"],
                   human_review_required=e.provenance["evaluation"]["human_review_required"])
         for e in ledger.list_entries(ctx.db, status=GateStatus.needs_review.value,
-                                     domains=ctx.principal.domains)
+                                     domains=ctx.principal.domains, oldest_first=True)
     ]
 
 

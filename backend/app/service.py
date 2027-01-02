@@ -492,7 +492,9 @@ class Gateway:
             return None
         try:
             response = CompletionResponse(**hit.payload)
-            valid = await run_in_threadpool(ledger.cached_answer_matches_source, db, response)
+            valid = await run_in_threadpool(
+                ledger.cached_answer_matches_source, db, response,
+                stable_hash([scope, req.prompt]) if hit.match == "exact" else None)
         except (TypeError, ValueError, KeyError):
             valid = False
         finally:
@@ -742,8 +744,7 @@ class Gateway:
                                                ledger.stored_citations(content)):
             raise AccessDenied("above_your_clearance")
         corrected = bool(content and content.corrected_output)
-        last = [e for e in ledger.list_events(db, decision_id=decision_id)
-                if e.event_type in ("decision", "review")][-1]
+        last = ledger.status_event(db, decision_id)
         return DecisionOutcome(
             decision_id=decision_id, status=entry.status, gate_status=entry.gate_status,
             domain=entry.domain, risk_level=entry.risk_level, released=released,

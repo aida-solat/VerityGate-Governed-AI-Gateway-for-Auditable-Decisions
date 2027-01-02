@@ -62,7 +62,7 @@ The response has the answer or a withholding message, `citations` with document 
 
 ## Errors
 
-Errors have the form `{"detail": {"error": "...", "message": "..."}}`. Input validation uses FastAPI's list format.
+Errors have the form `{"detail": {"error": "...", "message": "..."}}`. Input validation uses FastAPI's list format, without repeating the refused value.
 
 | Status | `error` | Meaning |
 | --- | --- | --- |
@@ -81,6 +81,7 @@ Errors have the form `{"detail": {"error": "...", "message": "..."}}`. Input val
 | 409 | `idempotency_claim_lost` | The request ran too long and a retry with its key took over. Nothing was released. Retry with the same key to get the other result. |
 | 413 | `too_large` | Bodies are limited to 64 KB, evidence to 1 MB |
 | 422 | `provider_selection`, `policy_conflict` | Unknown or unapproved provider, or the policies that apply approve no common one |
+| 422 | `invalid_value` | The database cannot store a value, such as a NUL character |
 | 429 | `rate_limit_minute`, `rate_limit_day` | See `Retry-After` |
 | 502, 503, 504 | `provider_failure` | No provider answered. The `kind` and attempts are included. |
 | 503 | `queue_full`, `queue_timeout` | Too much concurrent work |

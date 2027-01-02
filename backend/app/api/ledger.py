@@ -9,6 +9,7 @@ from .deps import RequestContext, authorize, settings
 
 router = APIRouter(prefix="/ledger", tags=["ledger"])
 auditor = authorize(Permission.ledger)
+MAX_SEQ = 2**31 - 1  # of the integer column
 
 EventType = Literal["genesis", "tenant_configured", "decision", "review", "review_access", "provider_failure",
                     "retrieval_unavailable", "release_blocked", "membership_changed",
@@ -26,7 +27,7 @@ def list_decisions(
 
 @router.get("/verify")
 def verify(
-    seq: Optional[int] = Query(None, ge=1, description="Receipt: event number"),
+    seq: Optional[int] = Query(None, ge=1, le=MAX_SEQ, description="Receipt: event number"),
     event_hash: Optional[str] = Query(None, max_length=64, description="Receipt: event hash"),
     ctx: RequestContext = Depends(auditor),
 ) -> dict:
@@ -54,7 +55,8 @@ def anchoring(ctx: RequestContext = Depends(auditor)) -> dict:
 @router.get("/events", response_model=list[LedgerEventView])
 def list_events(
     limit: int = Query(100, ge=1, le=1000),
-    after_seq: Optional[int] = Query(None, ge=0, description="Oldest first, from here on"),
+    after_seq: Optional[int] = Query(None, ge=0, le=MAX_SEQ,
+                                     description="Oldest first, from here on"),
     event_type: Optional[EventType] = None,
     ctx: RequestContext = Depends(auditor),
 ) -> list[LedgerEventView]:
@@ -74,7 +76,7 @@ def get_decision(decision_id: str, ctx: RequestContext = Depends(auditor)) -> Le
 def decision_history(decision_id: str,
                      ctx: RequestContext = Depends(auditor)) -> list[LedgerEventView]:
     """A decision, who opened it and its review, or a recorded failure."""
-    events = ledger.list_events(ctx.db, decision_id=decision_id)
+    events = ledger.list_events(ctx.db, decision_id=decision_id, limit=10_000)
     if not events:
         raise HTTPException(status_code=404, detail="decision not found")
     return events
