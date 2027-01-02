@@ -14,7 +14,7 @@ async function forward(
   context: { params: Promise<{ path: string[] }> },
 ) {
   const params = await context.params;
-  // `fetch` would resolve dots and so leave the area that was checked.
+  // Next.js already resolves dots. If it ever did not, `fetch` would, after this check.
   const climbs = params.path.some((part) => /^\.{1,2}$/.test(part));
   if (climbs || !AREAS.has(params.path[0])) return problem(404, "not_found", "No such API.");
   if (request.method !== "GET" && crossSite(request)) {
