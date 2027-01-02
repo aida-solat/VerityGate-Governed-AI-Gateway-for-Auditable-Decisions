@@ -14,7 +14,7 @@ from ..schemas import Citation, DomainPolicy, EvaluationResult
 # ledger event, so scores from different evaluators are never confused.
 EVALUATOR_VERSION = "2"
 
-_BANNED_CLAIMS = [
+BASELINE_BANNED_CLAIMS = [
     "guaranteed", "100% safe", "no risk", "always approve", "definitely will",
 ]
 
@@ -61,9 +61,18 @@ def policy_score(output: str, banned: list[str] | None = None) -> tuple[float, l
 
     This is phrase matching: it does not understand negation or paraphrase."""
     normalized = _normalize(output)
-    hits = [phrase for phrase in (banned or _BANNED_CLAIMS) if _normalize(phrase) in normalized]
+    hits = [phrase for phrase in (banned or BASELINE_BANNED_CLAIMS) if _normalize(phrase) in normalized]
     score = max(0.0, 1.0 - 0.25 * len(hits))
     return round(score, 4), hits
+
+
+def decision_phrases_in(prompt: str, phrases: list[str]) -> list[str]:
+    """The phrases that occur in the prompt, compared word by word."""
+    def words(text: str) -> str:
+        return " " + " ".join(re.findall(r"\w+", _normalize(text))) + " "
+
+    asked = words(prompt)
+    return [p for p in phrases if words(p).strip() and words(p) in asked]
 
 
 def evaluate(

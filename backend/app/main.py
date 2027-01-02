@@ -14,7 +14,8 @@ from .api.deps import demo_issuer, settings, store
 from .body_limit import BodyLimit
 from .db import LedgerUnavailable, SessionLocal, engine
 from .governance.checkpoints import CheckpointStale
-from .governance.ledger import ReleaseBlocked
+from .governance.ledger import ContentErased, ReleaseBlocked
+from .governance.policy import PolicyConflict
 from .idempotency import IdempotencyConflict
 from .limits.admission import Overloaded
 from .providers.errors import ProviderSelectionError
@@ -110,8 +111,22 @@ async def idempotency_conflict(_: Request, exc: IdempotencyConflict) -> JSONResp
         "key_reused": "This key was used for a different request or under other access rights.",
         "in_progress": "The first request with this key is still running.",
         "evidence_changed": "The evidence of this decision changed. Ask again with a new key.",
+        "policy_changed": "The rules for this decision changed. Ask again with a new key.",
         "claim_lost": CLAIM_LOST,
     }[exc.reason])
+
+
+@app.exception_handler(ContentErased)
+async def content_erased(_: Request, exc: ContentErased) -> JSONResponse:
+    # Gone, not a conflict: no retry will ever bring the text back.
+    return _error(410, "content_erased",
+                  "The text of this decision was erased. Its record remains. Nothing was asked "
+                  "again. Use a new key to ask again.", request_id=exc.decision_id)
+
+
+@app.exception_handler(PolicyConflict)
+async def policy_conflict(_: Request, exc: PolicyConflict) -> JSONResponse:
+    return _error(422, "policy_conflict", f"Nothing was released: {exc}.")
 
 
 @app.exception_handler(CompletionFailed)

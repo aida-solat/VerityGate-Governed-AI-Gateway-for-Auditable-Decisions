@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..db import Membership, ledger_write
 from ..governance import ledger
-from ..rag.base import DocumentInfo, DocumentInput, EvidenceRejected
+from ..rag.base import DocumentInfo, DocumentInput, EvidenceRejected, ProtectionReduced
 from ..security import directory
 from ..security.access import Classification, Permission, Role
 from ..service import Gateway
@@ -25,6 +25,13 @@ class MemberInput(BaseModel):
 class MemberView(MemberInput):
     subject: str
     version: int
+
+
+def _recheck(ctx: RequestContext) -> None:
+    """Call inside `ledger_write`. Waiting for the lock, or embedding a long
+    document, leaves time for this member's access to be withdrawn."""
+    if not directory.still_authorized(ctx.db, ctx.principal):
+        raise directory.AccessDenied("authorization_changed")
 
 
 def _view(m: Membership) -> MemberView:
@@ -52,6 +59,7 @@ def put_member(
     if subject == ctx.principal.identity.subject:
         raise HTTPException(status_code=409, detail="you cannot change your own membership")
     with ledger_write(ctx.db):
+        _recheck(ctx)
         row = directory.put_member(
             ctx.db, ctx.principal.identity.issuer, subject, roles=member.roles,
             clearance=member.clearance, groups=member.groups, active=member.active)
@@ -77,12 +85,18 @@ def publish_evidence(
     gateway: Gateway = Depends(get_gateway),
 ) -> DocumentInfo:
     """Import a document or a new revision of it. The new revision replaces the
-    old one in a single step, or not at all. Identical content is a no-op."""
-    if document.domain not in ctx.principal.tenant.domains:
+    old one in a single step, or not at all. Identical content is a no-op.
+
+    A new document states its domain and classification. A revision keeps the
+    domain, classification and groups it does not mention, also after the
+    document was withdrawn. It can narrow access, and is refused if it would
+    widen it."""
+    if document.domain is not None and document.domain not in ctx.principal.tenant.domains:
         raise directory.AccessDenied("domain_not_authorized")
     try:
         prepared = gateway.store.prepare(document)
         with ledger_write(ctx.db):
+            _recheck(ctx)
             result = gateway.store.publish(ctx.db, ctx.principal.tenant_id, doc_id, prepared)
             if result.changed:
                 ledger.append(ctx.db, "evidence_published", {
@@ -91,6 +105,12 @@ def publish_evidence(
                 }, principal=ctx.principal)
     except EvidenceRejected as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+    except ProtectionReduced as exc:
+        raise HTTPException(status_code=409, detail={
+            "error": "protection_reduced", "fields": exc.fields,
+            "message": "A revision cannot let more people see a document. "
+                       f"This one would change its {' and '.join(exc.fields)}. "
+                       "Nothing was published."}) from None
     return result.info
 
 
@@ -103,6 +123,7 @@ def revoke_evidence(
     """Withdraw a document from retrieval at once. Past citations keep their
     content digest in the ledger."""
     with ledger_write(ctx.db):
+        _recheck(ctx)
         changed = gateway.store.revoke(ctx.db, ctx.principal.tenant_id, doc_id)
         if changed:
             ledger.append(ctx.db, "evidence_revoked", {"doc_id": doc_id},

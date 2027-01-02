@@ -91,7 +91,11 @@ def seed(db: Session, store: EvidenceStore, issuer: str) -> None:
                 ledger.append(db, "genesis", {"note": "synthetic demo tenant"}, principal=None)
         elif (tenant_id, issuer) not in _issuers(db, tenant_id):
             raise RuntimeError("demo tenants were seeded for a different issuer")
+        # Only what is missing: documents changed since then stay as they are.
+        known = {d.doc_id for d in store.documents(db, tenant_id)}
         for doc_id, document in EVIDENCE[tenant_id].items():
+            if doc_id in known:
+                continue
             prepared = store.prepare(document)
             with ledger_write(db):
                 store.publish(db, tenant_id, doc_id, prepared)

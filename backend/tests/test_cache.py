@@ -166,7 +166,8 @@ def test_corpus_policy_and_config_changes_invalidate(make_gateway, provider, db,
     run(gateway, db)
 
     store = gateway.store
-    document = DocumentInput(title="t", source="s", domain="underwriting", text="New rule.")
+    document = DocumentInput(title="t", source="s", domain="underwriting", text="New rule.",
+                             classification=1)
     store.publish(db, ACME, "policy-003", store.prepare(document))
     assert not run(gateway, db).cached
     assert run(gateway, db).cached

@@ -16,7 +16,15 @@ from ..core.embeddings import cosine, embed
 from ..core.hashing import stable_hash
 from ..schemas import Citation
 from ..security.access import AccessScope
-from .base import DocumentInfo, DocumentInput, Prepared, Published, SearchResult
+from .base import (
+    DocumentInfo,
+    DocumentInput,
+    Prepared,
+    Published,
+    SearchResult,
+    matching_domains,
+    settle_access,
+)
 
 TOP_K = 3
 
@@ -77,24 +85,28 @@ class ReferenceStore:
         docs = [self._docs.get((scope.tenant_id, c.doc_id)) for c in citations]
         return all(d is not None and self._readable(scope, d) for d in docs)
 
-    def search(self, db: Session, scope: AccessScope, query: str, domain: str,
+    def search(self, db: Session, scope: AccessScope, query: str, domain: str | None,
                allow_degraded: bool = False) -> SearchResult:
         vector = embed(query)
         words = set(query.lower().split())
-        scored = []
+        scored, best = [], {}
         for doc in self._tenant_docs(scope.tenant_id):
-            if not self._visible(scope, doc) or domain not in ("default", doc.content.domain):
+            if not self._visible(scope, doc):
                 continue
             overlap = len(words & set(doc.content.text.lower().split())) / max(1, len(words))
             score = round(0.6 * cosine(vector, doc.vector) + 0.4 * overlap, 4)
-            if score > 0:
+            if score <= 0:
+                continue
+            best[doc.content.domain] = max(score, best.get(doc.content.domain, 0.0))
+            if domain in (None, doc.content.domain):
                 scored.append((-score, doc.doc_id, doc))
         return SearchResult([
             Citation(doc_id=doc.doc_id, revision=doc.revision, snippet=doc.content.text,
                      score=-negative, source=doc.content.source,
                      content_hash=stable_hash(doc.content.text))
             for negative, _, doc in sorted(scored, key=lambda s: s[:2])[:TOP_K]
-        ], self.corpus_version(db, scope.tenant_id), "reference")
+        ], self.corpus_version(db, scope.tenant_id), "reference",
+            domains=matching_domains(best, domain))
 
     def still_citable(self, db: Session, scope: AccessScope,
                       citations: list[Citation]) -> bool:
@@ -109,9 +121,9 @@ class ReferenceStore:
 
     def publish(self, db: Session, tenant_id: str, doc_id: str,
                 prepared: Prepared) -> Published:
-        document = prepared.document
         with self._lock:
             old = self._docs.get((tenant_id, doc_id))
+            document = settle_access(prepared.document, old.info() if old else None)
             if old and old.active and old.content == document:
                 return Published(old.info(), changed=False)
             doc = _Document(doc_id, document, old.revision + 1 if old else 1)

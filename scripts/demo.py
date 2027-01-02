@@ -236,6 +236,7 @@ def cache_scenario(d: Demo, first: dict) -> None:
              alice["status"] == "allowed" and not bob["cached"])
     published = d.call("adam", "PUT", "/evidence/policy-003", {
         "title": "Second look", "source": "credit_policy_v4", "domain": "underwriting",
+        "classification": 1,
         "text": "From March, a second senior underwriter checks every escalation."}).json()
     d.show("adam publishes", f"policy-003 revision {published['revision']}")
     d.expect("new evidence ends the old cache entry",

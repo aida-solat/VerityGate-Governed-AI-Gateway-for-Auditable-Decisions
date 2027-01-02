@@ -29,9 +29,7 @@ def held(olivia, **kw):
 
 
 def test_low_risk_grounded_is_allowed(olivia):
-    body = olivia.post("/ai/complete", json={
-        "prompt": "What credit score is considered high risk for underwriting?",
-        "risk_level": "low"}).json()
+    body = olivia.post("/ai/complete", json={"prompt": GROUNDED, "risk_level": "low"}).json()
     assert body["status"] == "allowed" and body["citations"]
     assert body["evaluation"]["policy"] == body["domain"] == "default"
 
@@ -160,7 +158,7 @@ def test_corrections_replace_the_answer_and_obey_policy(olivia, ravi):
 
 def test_approval_rechecks_evidence(as_user, olivia, ravi):
     adam = as_user("adam")
-    document = {"title": "t", "source": "s", "domain": "underwriting",
+    document = {"title": "t", "source": "s", "domain": "underwriting", "classification": 1,
                 "text": "Blue pallets must be inspected twice before loading."}
     adam.put("/evidence/pallets", json=document)
     r = olivia.post("/ai/complete", json={"prompt": "Blue pallets inspected twice before loading",
@@ -176,6 +174,7 @@ def test_approval_rechecks_evidence(as_user, olivia, ravi):
 def test_evidence_lifecycle_is_audited(as_user, olivia, ana):
     adam = as_user("adam")
     document = {"title": "Zebra rule", "source": "zoo_policy", "domain": "underwriting",
+                "classification": 1,
                 "text": "Zebra collateral requires a stripe inspection by the zoology desk."}
     question = {"prompt": "What does zebra collateral require?", "domain": "underwriting"}
     assert adam.put("/evidence/zebra-1", json=document).json()["revision"] == 1

@@ -126,7 +126,9 @@ ROUTES = {
     ("GET", "/decisions"): Permission.own_decisions,
     ("GET", "/decisions/{decision_id}"): Permission.own_decisions,
     ("GET", "/review/queue"): Permission.review,
+    ("GET", "/review/decided"): Permission.review,
     ("POST", "/review/{decision_id}/open"): Permission.review,
+    ("POST", "/review/{decision_id}/note"): Permission.review_notes,
     ("POST", "/review/{decision_id}"): Permission.review,
     ("GET", "/ledger"): Permission.ledger,
     ("GET", "/ledger/verify"): Permission.ledger,
@@ -182,7 +184,8 @@ def test_the_inventory_notices_an_unprotected_route():
 
 BODIES = {"/ai/complete": {"prompt": "x"}, "/review/{decision_id}": {"decision": "reject"},
           "/members/{subject}": {"roles": ["admin"]},
-          "/evidence/{doc_id}": {"title": "t", "source": "s", "domain": "default", "text": "x"}}
+          "/evidence/{doc_id}": {"title": "t", "source": "s", "domain": "default", "text": "x",
+                                 "classification": 1}}
 HOLDERS = {Role.operator: "olivia", Role.reviewer: "ravi", Role.auditor: "ana", Role.admin: "adam"}
 
 

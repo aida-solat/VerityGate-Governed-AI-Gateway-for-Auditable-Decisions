@@ -18,17 +18,19 @@ from .decision_artifact import (
 from .enums import GateStatus, ReviewDecision, RiskLevel
 from .evaluation_result import EvaluationResult
 from .ledger_record import (
+    DecidedItem,
     LedgerEntry,
     LedgerEventView,
     QueueItem,
     ReviewContent,
+    ReviewNote,
     ReviewRequest,
 )
 from .policy_result import DomainPolicy
 
 __all__ = [
     "CacheProvenance", "Citation", "CompletionRequest", "CompletionResponse",
-    "DecisionOutcome", "DomainPolicy", "EvaluationResult", "GateStatus", "LedgerEntry",
+    "DecidedItem", "DecisionOutcome", "DomainPolicy", "EvaluationResult", "GateStatus", "LedgerEntry",
     "LedgerEventView", "QueueItem", "Receipt", "ReviewContent", "ReviewDecision",
-    "ReviewRequest", "RiskLevel", "Usage",
+    "ReviewNote", "ReviewRequest", "RiskLevel", "Usage",
 ]

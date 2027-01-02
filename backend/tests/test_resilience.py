@@ -664,7 +664,8 @@ def test_oversized_bodies_are_refused_while_reading(client, as_user):
 
     assert client.post("/ai/complete", content=chunks()).status_code == 413
     adam = as_user("adam")
-    document = {"title": "t", "source": "s", "domain": "logistics", "text": "word " * 30_000}
+    document = {"title": "t", "source": "s", "domain": "logistics", "classification": 1,
+                "text": "word " * 30_000}
     assert adam.put("/evidence/large", json=document).status_code == 200
     assert adam.delete("/evidence/large").status_code == 204
     assert adam.put("/evidence/large", json={**document, "text": "x" * 1_100_000}) \

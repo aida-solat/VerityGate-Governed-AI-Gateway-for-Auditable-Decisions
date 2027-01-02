@@ -3,7 +3,8 @@
 A key belongs to one member of one tenant. Only its digest is stored. While the
 first request runs, others with the key get 409. Afterwards they get the stored
 decision for 24 hours. The same key with another request, or after the member's
-access changed, is a conflict.
+access, the rules or the evidence changed, is a conflict. If the decision's text was
+erased, the key says so. It never causes a second answer.
 
 A claim is a lease. If its worker dies, the key frees itself when the lease
 ends. A worker that is only slow may still be running then, so every
@@ -32,7 +33,8 @@ KEEP = timedelta(hours=24)
 class IdempotencyConflict(RuntimeError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
-        self.reason = reason  # "key_reused" | "in_progress" | "claim_lost" | "evidence_changed"
+        # key_reused | in_progress | claim_lost | evidence_changed | policy_changed
+        self.reason = reason
 
 
 class Claim:

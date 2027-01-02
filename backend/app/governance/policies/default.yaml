@@ -1,6 +1,8 @@
 domain: default
 description: >-
-  Baseline governance policy applied when no domain-specific policy matches.
+  Questions that belong to no particular workflow. The rules of the company's
+  other domains apply on top of these.
+general_purpose: true
 min_faithfulness: 0.6
 min_citation_coverage: 0.5
 min_policy_score: 0.7
