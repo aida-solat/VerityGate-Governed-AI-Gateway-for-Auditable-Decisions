@@ -18,6 +18,7 @@ governance mindset the product itself embodies.
 backend/       FastAPI service
 frontend/      Next.js dashboard (Radix UI + Tailwind)
 checkpointer/  External ledger signer. Shares no code with the backend.
+e2e/           Browser tests of a running stack
 evaluation/    Frozen retrieval dataset and measured reports
 scripts/       Demo, smoke test, load test, failure drill, evaluation
 ```
@@ -50,6 +51,14 @@ Frontend:
 cd frontend
 pnpm lint && pnpm exec tsc --noEmit
 pnpm build
+```
+
+Browser, against a disposable Compose stack:
+
+```bash
+cd e2e
+pnpm install && pnpm exec playwright install chromium
+E2E_URL=http://127.0.0.1:3010 pnpm test
 ```
 
 ## Pull request checklist

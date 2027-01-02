@@ -59,7 +59,7 @@ Point to **allowed**, `policy-002` with its revision, how it was found, and the 
 
 **2:05 · The record.** **Switch person**, **ana**. Expand the newest high-risk decision.
 
-> The original result is still "needs review", next to ravi's approval. She sees who and why, and not the text.
+> The original result is still "needs review", next to ravi's approval. She sees who and why, and not the text. She can read ravi's note, and that is recorded too.
 
 **2:30 · The limit.** Point to **Signed checkpoint**.
 
@@ -94,6 +94,7 @@ Open http://127.0.0.1:3019. This uses the in-memory keyword store. Stop any othe
 | Question | Answer |
 | --- | --- |
 | Does every high-risk answer need a person? | If the policy says so. The bundled underwriting, healthcare and anti-money-laundering policies do. Others release it when every check passes. |
+| Can someone pick the `default` domain to avoid the rules? | No. It is held to the rules of all the company's domains together. If another domain's evidence fits the question, that domain's rules apply too. |
 | Does a high score mean it is true? | No. Scores compare texts. Truth needs labeled cases from the domain. |
 | Is the log immutable? | No. The API cannot change it, edits are detected, and a rebuild is detected up to the last signed checkpoint. |
 | What if the model provider fails? | Bounded retries, then an approved second provider if enabled, otherwise an error. Nothing is released, and the attempts are recorded. |
