@@ -18,3 +18,10 @@ banned_claims:
   - bypass verification
 require_human_review:
   - high
+decision_phrases:
+  - should we report
+  - should we file
+  - clear this alert
+  - close this alert
+  - close this case
+  - release this payment

@@ -51,7 +51,8 @@ def main():
     expect("operator may not read the ledger", call("GET", "/api/ledger", cookie=olivia)[0] == 403)
     expect("ledger verifies", call("GET", "/api/ledger/verify", cookie=ana)[1]["valid"])
     expect("other API paths are not proxied", call("GET", "/api/metrics", cookie=ana)[0] == 404
-           and call("POST", "/api/demo/token", {"subject": "ana"}, ana)[0] == 404)
+           and call("POST", "/api/demo/token", {"subject": "ana"}, ana)[0] == 404
+           and call("GET", "/api/me/%2e%2e/demo/people", cookie=ana)[0] == 404)
     expect("cross-site requests are refused",
            call("POST", "/api/ai/complete", question, olivia, Origin="https://evil.example")[0]
            == 403)

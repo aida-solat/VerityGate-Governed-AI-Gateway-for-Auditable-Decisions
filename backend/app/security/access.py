@@ -25,6 +25,7 @@ class Permission(str, Enum):
     complete = "completion:create"
     own_decisions = "decision:read_own"
     review = "review:decide"
+    review_notes = "review:read_note"
     ledger = "ledger:read"
     policies = "policy:read"
     evidence_read = "evidence:read"
@@ -36,8 +37,8 @@ class Permission(str, Enum):
 _EVERYONE = {Permission.policies, Permission.profile}
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
     Role.operator: frozenset(_EVERYONE | {Permission.complete, Permission.own_decisions}),
-    Role.reviewer: frozenset(_EVERYONE | {Permission.review}),
-    Role.auditor: frozenset(_EVERYONE | {Permission.ledger}),
+    Role.reviewer: frozenset(_EVERYONE | {Permission.review, Permission.review_notes}),
+    Role.auditor: frozenset(_EVERYONE | {Permission.ledger, Permission.review_notes}),
     Role.admin: frozenset(_EVERYONE | {Permission.members_manage, Permission.evidence_manage,
                                        Permission.evidence_read}),
 }
@@ -52,8 +53,12 @@ class Classification(int, Enum):
 
 class DomainRule(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    # Requests below this level are raised to it.
+    # Requests below this level are raised to it. Set `high` for a workflow in
+    # which every request is a decision.
     min_risk: RiskLevel = RiskLevel.low
+    # Only members in one of these groups may work in the domain. Empty = all.
+    # This binds a person or service account to its workflow.
+    groups: list[str] = Field(default_factory=list, max_length=20)
 
 
 class TenantConfig(BaseModel):
@@ -100,9 +105,15 @@ class Principal:
         return frozenset().union(*(ROLE_PERMISSIONS[r] for r in self.roles))
 
     @property
+    def domains(self) -> tuple[str, ...]:
+        """The tenant's domains that this member may work in."""
+        return tuple(sorted(
+            name for name, rule in self.tenant.domains.items()
+            if not rule.groups or set(rule.groups) & set(self.groups)))
+
+    @property
     def scope(self) -> AccessScope:
-        return AccessScope(self.tenant_id, tuple(sorted(self.tenant.domains)),
-                           self.clearance, self.groups)
+        return AccessScope(self.tenant_id, self.domains, self.clearance, self.groups)
 
     @property
     def authz_version(self) -> str:

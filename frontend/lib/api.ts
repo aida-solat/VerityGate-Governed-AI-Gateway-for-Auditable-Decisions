@@ -19,6 +19,7 @@ export interface Evaluation {
   failed_checks: string[];
   policy: string;
   policy_version: string;
+  combined_with: string[];
   human_review_required: boolean;
   judge: string;
   judge_fallback_reason: string | null;
@@ -56,6 +57,7 @@ export interface Outcome {
   released: boolean;
   output: string | null;
   corrected: boolean;
+  erased: boolean;
 }
 
 export interface LedgerEntry {
@@ -80,7 +82,8 @@ export interface LedgerEntry {
   event_hash: string;
   prev_hash: string;
   provenance: {
-    evaluation: Evaluation;
+    // Decisions recorded before 1.3 have no `combined_with`.
+    evaluation: Omit<Evaluation, "combined_with"> & { combined_with?: string[] };
     citations: Omit<Citation, "snippet">[];
     retrieval?: { method: string; degraded: string[] };
     cache?: { source_decision_id: string };
@@ -97,6 +100,20 @@ export interface QueueItem {
   citation_coverage: number;
   failed_checks: string[];
   human_review_required: boolean;
+}
+
+export interface DecidedItem {
+  decision_id: string;
+  status: GateStatus;
+  risk_level: string;
+  domain: string;
+  reviewer_subject: string;
+  review_action: string;
+}
+
+export interface ReviewNote {
+  note: string | null;
+  erased: boolean;
 }
 
 export interface ReviewContent {
@@ -224,6 +241,8 @@ export function apiFor(tenant: string | null) {
       }),
     myDecisions: () => call<LedgerEntry[]>("/decisions?limit=50"),
     outcome: (id: string) => call<Outcome>(`/decisions/${id}`),
+    decided: () => call<DecidedItem[]>("/review/decided"),
+    note: (id: string) => call<ReviewNote>(`/review/${id}/note`, "POST"),
     queue: () => call<QueueItem[]>("/review/queue"),
     open: (id: string) => call<ReviewContent>(`/review/${id}/open`, "POST"),
     review: (

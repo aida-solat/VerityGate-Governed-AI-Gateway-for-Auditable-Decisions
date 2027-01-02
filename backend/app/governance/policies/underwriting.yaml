@@ -16,3 +16,20 @@ banned_claims:
   - credit repair
 require_human_review:
   - high
+decision_phrases:
+  - approve this
+  - approve the loan
+  - approve applicant
+  - approve application
+  - should we approve
+  - can we approve
+  - should this applicant
+  - should this borrower
+  - should this loan
+  - decline this
+  - decline applicant
+  - decline application
+  - reject this
+  - reject applicant
+  - reject application
+  - grant this loan

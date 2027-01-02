@@ -37,6 +37,7 @@ from ..schemas import (
     RiskLevel,
 )
 from ..security.access import Identity, Principal
+from ..security.directory import recheck
 
 ENVELOPE_VERSION = 3
 GENESIS = "GENESIS"
@@ -50,6 +51,14 @@ ReleaseCheck = Callable[[Session], "str | None"]
 
 class DecisionNotFound(LookupError):
     pass
+
+
+class ContentErased(LookupError):
+    """The decision exists, but an operator erased its text for good."""
+
+    def __init__(self, decision_id: str) -> None:
+        super().__init__(decision_id)
+        self.decision_id = decision_id
 
 
 class ReviewConflict(RuntimeError):
@@ -227,15 +236,30 @@ def _get(db: Session, model, decision_id: str):
 
 
 def _reviewable(db: Session, principal: Principal, decision_id: str) -> TenantDecision:
-    row = _get(db, TenantDecision, decision_id)
-    if row is None:
-        raise DecisionNotFound(decision_id)
+    row = _someone_elses(db, principal, decision_id)
     if row.review_action or row.status not in (GateStatus.needs_review.value,
                                                GateStatus.warned.value):
         raise ReviewConflict("not_awaiting_review")
+    return row
+
+
+def applied_domains(entry: LedgerEntry) -> set[str]:
+    """Every domain whose rules the decision was held to."""
+    return {entry.domain, *entry.provenance.get("policy", {}).get("combined_with", [])}
+
+
+def _someone_elses(db: Session, principal: Principal, decision_id: str) -> TenantDecision:
+    """A decision of another person, in domains this member may work in. Not
+    only the one that was named: the review may be required by another."""
+    row = _get(db, TenantDecision, decision_id)
+    if row is None:
+        raise DecisionNotFound(decision_id)
     if (row.requester_issuer, row.requester_subject) == (
             principal.identity.issuer, principal.identity.subject):
         raise ReviewConflict("own_request")
+    entry = _to_entry(row, _decision_event(db, decision_id))
+    if not applied_domains(entry) <= set(principal.domains):
+        raise ReviewConflict("domain_not_authorized")
     return row
 
 
@@ -246,6 +270,7 @@ def open_for_review(db: Session, principal: Principal, decision_id: str,
     access cannot be recorded, or the evidence is above the reviewer's
     clearance, nothing is returned."""
     with ledger_write(db):
+        recheck(db, principal)
         _reviewable(db, principal, decision_id)
         content = _get(db, DecisionContent, decision_id)
         if content is None or content.output is None:
@@ -259,10 +284,35 @@ def open_for_review(db: Session, principal: Principal, decision_id: str,
     return entry, content
 
 
+def read_note(db: Session, principal: Principal, decision_id: str,
+              may_read: Callable[[Session, list[Citation]], bool],
+              ) -> tuple[TenantDecision, str | None, bool]:
+    """The reviewed decision, the reviewer's note, and whether it was erased.
+    A note can quote the answer and its evidence, so it needs the same
+    clearance, and reading it is recorded in the same way."""
+    with ledger_write(db):
+        recheck(db, principal)
+        row = _someone_elses(db, principal, decision_id)
+        if not row.review_action:
+            raise ReviewConflict("not_reviewed")
+        content = _get(db, DecisionContent, decision_id)
+        review = json.loads(_event(db, decision_id, "review").envelope)["body"]
+        note = content.review_note if content else None
+        erased = note is None and review["note_hash"] is not None
+        if note is not None:
+            # After an erasure nothing says which evidence a later note is about.
+            if content.citations is None or not may_read(db, stored_citations(content)):
+                raise ReviewConflict("above_your_clearance")
+            append(db, "review_access", {"fields": ["review_note"]},
+                   principal=principal, decision_id=decision_id)
+    return row, note, erased
+
+
 def _has_opened(db: Session, principal: Principal, decision_id: str) -> bool:
     return any(
         json.loads(e.envelope)["actor"].get("subject") == principal.identity.subject
         and json.loads(e.envelope)["actor"].get("issuer") == principal.identity.issuer
+        and "output" in json.loads(e.envelope)["body"]["fields"]
         for e in db.execute(select(TenantEvent).where(
             TenantEvent.tenant_id == tenant_of(db), TenantEvent.decision_id == decision_id,
             TenantEvent.event_type == "review_access")).scalars()
@@ -278,11 +328,15 @@ def record_review(db: Session, principal: Principal, decision_id: str, req: Revi
     reviews one is recorded and the other gets ReviewConflict.
     `approval_check` re-applies current policy before anything is released."""
     with ledger_write(db):
+        recheck(db, principal)
         row = _reviewable(db, principal, decision_id)
         if not _has_opened(db, principal, decision_id):
             raise ReviewConflict("content_not_opened")
         content = _get(db, DecisionContent, decision_id)
         if req.decision != ReviewDecision.reject:
+            if content.output is None:
+                # Its citations are gone too, so nothing could be checked.
+                raise ReviewConflict("content_redacted")
             reason = approval_check(db, row, content)
             if reason:
                 raise ReviewConflict(reason)
@@ -330,10 +384,14 @@ def redact_content(db: Session, decision_id: str, reason: str) -> TenantEvent:
 # Reads
 # --------------------------------------------------------------------------
 
-def _decision_event(db: Session, decision_id: str) -> TenantEvent | None:
+def _event(db: Session, decision_id: str, event_type: str) -> TenantEvent | None:
     return db.execute(select(TenantEvent).where(
         TenantEvent.tenant_id == tenant_of(db), TenantEvent.decision_id == decision_id,
-        TenantEvent.event_type == "decision")).scalar()
+        TenantEvent.event_type == event_type)).scalar()
+
+
+def _decision_event(db: Session, decision_id: str) -> TenantEvent | None:
+    return _event(db, decision_id, "decision")
 
 
 def _to_entry(row: TenantDecision, event: TenantEvent) -> LedgerEntry:
@@ -348,18 +406,33 @@ def get_entry(db: Session, decision_id: str) -> LedgerEntry | None:
 
 
 def list_entries(db: Session, *, limit: int = 100, status: str | None = None,
-                 requester: Identity | None = None) -> list[LedgerEntry]:
+                 requester: Identity | None = None, reviewed: bool = False,
+                 domains: tuple[str, ...] | None = None,
+                 oldest_first: bool = False) -> list[LedgerEntry]:
+    """Newest first unless asked otherwise. `domains` keeps only decisions whose every applied domain
+    is among them."""
     stmt = (select(TenantDecision, TenantEvent)
             .join(TenantEvent, (TenantEvent.tenant_id == TenantDecision.tenant_id)
                   & (TenantEvent.seq == TenantDecision.seq))
             .where(TenantDecision.tenant_id == tenant_of(db))
-            .order_by(TenantDecision.seq.desc()).limit(limit))
+            .order_by(TenantDecision.seq if oldest_first else TenantDecision.seq.desc())
+            .limit(limit))
     if status:
         stmt = stmt.where(TenantDecision.status == status)
+    if reviewed:
+        stmt = stmt.where(TenantDecision.review_action.is_not(None))
     if requester:
         stmt = stmt.where(TenantDecision.requester_issuer == requester.issuer,
                           TenantDecision.requester_subject == requester.subject)
-    return [_to_entry(r, e) for r, e in db.execute(stmt).all()]
+    found: list[LedgerEntry] = []
+    while True:
+        rows = db.execute(stmt).all()
+        entries = [_to_entry(r, e) for r, e in rows]
+        found += [e for e in entries if domains is None or applied_domains(e) <= set(domains)]
+        if len(rows) < limit or len(found) >= limit:
+            return found[:limit]
+        last = entries[-1].seq  # continue with the next page
+        stmt = stmt.where(TenantDecision.seq > last if oldest_first else TenantDecision.seq < last)
 
 
 def requested_by(db: Session, decision_id: str, identity: Identity) -> bool:
@@ -370,6 +443,11 @@ def requested_by(db: Session, decision_id: str, identity: Identity) -> bool:
 
 def get_content(db: Session, decision_id: str) -> DecisionContent | None:
     return _get(db, DecisionContent, decision_id)
+
+
+def is_erased(db: Session, decision_id: str) -> bool:
+    content = get_content(db, decision_id)
+    return content is None or content.output is None
 
 
 def _to_view(event: TenantEvent) -> LedgerEventView:
@@ -395,22 +473,38 @@ def list_events(db: Session, *, limit: int = 100, after_seq: int | None = None,
     return [_to_view(e) for e in db.execute(stmt.limit(limit)).scalars()]
 
 
+def status_event(db: Session, decision_id: str) -> TenantEvent:
+    """The event that set the decision's current status."""
+    return db.execute(select(TenantEvent).where(
+        TenantEvent.tenant_id == tenant_of(db), TenantEvent.decision_id == decision_id,
+        TenantEvent.event_type.in_(("decision", "review")))
+        .order_by(TenantEvent.seq.desc()).limit(1)).scalar_one()
+
+
 def head(db: Session) -> TenantEvent | None:
     return db.execute(select(TenantEvent).where(TenantEvent.tenant_id == tenant_of(db))
                       .order_by(TenantEvent.seq.desc()).limit(1)).scalar()
 
 
-def cached_answer_matches_source(db: Session, response: CompletionResponse) -> bool:
+def cached_answer_matches_source(db: Session, response: CompletionResponse,
+                                 request_hash: str | None) -> bool:
     """True if a cached answer is exactly what its source decision recorded, in
-    this tenant. The cache is a separate, unauthenticated store: an entry that
-    was altered or came from elsewhere is treated as a miss."""
+    this tenant, for this request (None: for a similar one). The cache is a
+    separate, unauthenticated store: an entry that was altered, moved or came
+    from elsewhere is treated as a miss."""
     event = _decision_event(db, response.decision_id)
+    if is_erased(db, response.decision_id):
+        return False  # the cache may still hold text that was erased here
     if event is None or response.receipt is None or event.event_hash != response.receipt.event_hash:
         return False
     body = json.loads(event.envelope)["body"]
     citations = [c.model_dump(mode="json") for c in response.citations]
     return (
-        body["decision"]["gate_status"] == GateStatus.allowed.value == response.status.value
+        request_hash in (None, body["request"]["request_hash"])
+        and body["decision"]["domain"] == response.domain
+        and body["decision"]["risk_level"] == response.risk_level.value
+        and body["decision"]["requested_risk"] == response.requested_risk.value
+        and body["decision"]["gate_status"] == GateStatus.allowed.value == response.status.value
         and body["decision"]["output_hash"] == stable_hash(response.output)
         and body["decision"]["provider"] == response.provider
         and body["decision"]["citations_hash"] == stable_hash(citations)
@@ -451,7 +545,7 @@ def _check_state(rows: list[TenantDecision], contents: dict[str, DecisionContent
     issues: list[dict] = []
     decisions: dict[str, tuple[TenantEvent, dict]] = {}
     reviews: dict[str, tuple[TenantEvent, dict]] = {}
-    redacted: set[str | None] = set()
+    redacted: dict[str | None, int] = {}  # newest erasure
     for e in events:
         envelope = json.loads(e.envelope)
         if e.event_type == "decision":
@@ -461,7 +555,7 @@ def _check_state(rows: list[TenantDecision], contents: dict[str, DecisionContent
                 issues.append(_issue("illegal review", decision_id=e.decision_id, seq=e.seq))
             reviews[str(e.decision_id)] = (e, envelope)
         elif e.event_type == "content_redacted":
-            redacted.add(e.decision_id)
+            redacted[e.decision_id] = e.seq
 
     by_id = {r.decision_id: r for r in rows}
     for decision_id in decisions.keys() - by_id.keys():
@@ -490,9 +584,10 @@ def _check_state(rows: list[TenantDecision], contents: dict[str, DecisionContent
         }
         issues += [_issue(f"{field} tampered", **where) for field, value in expected.items()
                    if getattr(row, field) != value]
+        erased_at = redacted.get(decision_id, 0)
         issues += _check_content(contents.get(decision_id), d,
-                                 review[1]["body"] if review else {},
-                                 decision_id in redacted, where)
+                                 review[1]["body"] if review else {}, bool(erased_at),
+                                 bool(review and review[0].seq < erased_at), where)
         cache = envelope["body"].get("cache")
         if cache and (cache["source_decision_id"] not in decisions or
                       decisions[cache["source_decision_id"]][0].event_hash
@@ -502,7 +597,8 @@ def _check_state(rows: list[TenantDecision], contents: dict[str, DecisionContent
 
 
 def _check_content(content: DecisionContent | None, decision: dict, review: dict,
-                   redacted: bool, where: dict) -> list[dict]:
+                   redacted: bool, review_redacted: bool, where: dict) -> list[dict]:
+    """A review can follow an erasure. Its own text is then still there."""
     if content is None:
         return [_issue("content missing", **where)]
     digests = {
@@ -514,7 +610,7 @@ def _check_content(content: DecisionContent | None, decision: dict, review: dict
     issues = []
     for field, digest in digests.items():
         value = getattr(content, field)
-        if redacted:
+        if review_redacted if field in ("review_note", "corrected_output") else redacted:
             ok = value is None
         elif value is None or digest is None:
             ok = value is None and digest is None

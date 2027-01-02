@@ -73,6 +73,13 @@ def still_authorized(db: Session, principal: Principal) -> bool:
     )
 
 
+def recheck(db: Session, principal: Principal) -> None:
+    """Call first inside `ledger_write`. Waiting for the lock, or slow work
+    before it, leaves time for this member's access to be withdrawn."""
+    if not still_authorized(db, principal):
+        raise AccessDenied("authorization_changed")
+
+
 def tenant_names(db: Session, tenant_ids: list[str]) -> dict[str, str]:
     return dict(db.execute(select(Tenant.tenant_id, Tenant.name)
                            .where(Tenant.tenant_id.in_(tenant_ids))).tuples().all())

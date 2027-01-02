@@ -50,6 +50,28 @@ class ReviewContent(BaseModel):
     human_review_required: bool
 
 
+class DecidedItem(BaseModel):
+    """A reviewed decision, without any of its text."""
+    decision_id: str
+    status: GateStatus
+    gate_status: GateStatus
+    risk_level: RiskLevel
+    domain: str
+    reviewer_subject: str
+    review_action: str
+    reviewed_at: str
+
+
+class ReviewNote(BaseModel):
+    """Why a reviewer decided as they did. Reading it is a ledger event."""
+    decision_id: str
+    reviewer_subject: str
+    review_action: str
+    reviewed_at: str
+    note: Optional[str]
+    erased: bool
+
+
 class LedgerEntry(BaseModel):
     """A decision for auditors: everything except the raw text."""
     decision_id: str

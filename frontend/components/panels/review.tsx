@@ -10,11 +10,12 @@ import {
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
 import {
-  Card, Citations, Empty, FailedChecks, Heading, PanelProps, StatusBadge, inputClass, useLoad,
+  Card, Citations, Empty, FailedChecks, Heading, Note, PanelProps, StatusBadge, inputClass, useLoad,
 } from "./shared";
 
 export function ReviewPanel({ api, onError }: PanelProps) {
   const queue = useLoad(api.queue, onError);
+  const decided = useLoad(api.decided, onError);
   const [item, setItem] = useState<QueueItem | null>(null);
   const [content, setContent] = useState<ReviewContent | null>(null);
 
@@ -29,34 +30,57 @@ export function ReviewPanel({ api, onError }: PanelProps) {
   };
 
   return (
-    <Card>
-      <Heading>Waiting for review ({queue.data?.length ?? 0})</Heading>
-      <p className="mb-3 text-xs text-slate-500">
-        Opening an item shows the withheld answer and records that you read it.
-      </p>
-      {queue.data?.length === 0 && <Empty>No decisions are waiting.</Empty>}
-      <div className="space-y-3">
-        {queue.data?.map((e) => (
-          <div key={e.decision_id} className="rounded-lg border border-white/10 bg-ink/40 p-3">
-            <div className="flex flex-wrap items-center gap-3">
+    <div className="space-y-6">
+      <Card>
+        <Heading>Waiting for review ({queue.data?.length ?? 0}{queue.data?.length === 100 && "+"})</Heading>
+        <p className="mb-3 text-xs text-slate-500">
+          Opening an item shows the withheld answer and records that you read it.
+        </p>
+        {queue.data?.length === 0 && <Empty>No decisions are waiting.</Empty>}
+        <div className="space-y-3">
+          {queue.data?.map((e) => (
+            <div key={e.decision_id} data-testid={`waiting-${e.decision_id}`}
+              className="rounded-lg border border-white/10 bg-ink/40 p-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <StatusBadge status={e.status} />
+                <span className="text-xs text-slate-400">
+                  {e.domain} · {e.risk_level} risk · asked by {e.requester_subject}
+                </span>
+                <code className="ml-auto text-[11px] text-slate-400">{e.decision_id.slice(0, 12)}</code>
+              </div>
+              <div className="mt-2"><FailedChecks checks={e.failed_checks} mandatory={e.human_review_required} /></div>
+              <Button variant="outline" size="sm" className="mt-3" onClick={() => open(e)}>
+                <Gavel className="h-3.5 w-3.5" /> Open
+              </Button>
+            </div>
+          ))}
+        </div>
+        {item && content && (
+          <ReviewDialog key={item.decision_id} api={api} onError={onError} item={item} content={content}
+            onClose={() => { setItem(null); setContent(null); queue.reload(); decided.reload(); }} />
+        )}
+      </Card>
+      <Card>
+        <Heading>Decided</Heading>
+        <p className="mb-3 text-xs text-slate-500">
+          Reading a note is recorded too, because it can repeat what was withheld.
+        </p>
+        {decided.data?.length === 0 && <Empty>No decision has been reviewed.</Empty>}
+        <div className="space-y-2">
+          {decided.data?.map((e) => (
+            <div key={e.decision_id} data-testid={`decided-${e.decision_id}`}
+              className="flex flex-wrap items-center gap-3 rounded-lg border border-white/10 bg-ink/40 p-3">
               <StatusBadge status={e.status} />
               <span className="text-xs text-slate-400">
-                {e.domain} · {e.risk_level} risk · asked by {e.requester_subject}
+                {e.domain} · {e.risk_level} risk · {e.review_action} by {e.reviewer_subject}
               </span>
-              <code className="ml-auto text-[11px] text-slate-400">{e.decision_id.slice(0, 12)}</code>
+              <code className="text-[11px] text-slate-400">{e.decision_id.slice(0, 12)}</code>
+              <div className="ml-auto"><Note api={api} onError={onError} id={e.decision_id} /></div>
             </div>
-            <div className="mt-2"><FailedChecks checks={e.failed_checks} mandatory={e.human_review_required} /></div>
-            <Button variant="outline" size="sm" className="mt-3" onClick={() => open(e)}>
-              <Gavel className="h-3.5 w-3.5" /> Open
-            </Button>
-          </div>
-        ))}
-      </div>
-      {item && content && (
-        <ReviewDialog key={item.decision_id} api={api} onError={onError} item={item} content={content}
-          onClose={() => { setItem(null); setContent(null); queue.reload(); }} />
-      )}
-    </Card>
+          ))}
+        </div>
+      </Card>
+    </div>
   );
 }
 

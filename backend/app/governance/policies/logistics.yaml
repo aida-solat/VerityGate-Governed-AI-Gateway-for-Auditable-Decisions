@@ -13,3 +13,9 @@ banned_claims:
   - safe to ship
   - ignore excursion
   - override quality hold
+decision_phrases:
+  - can we ship
+  - should we ship
+  - release this shipment
+  - release the shipment
+  - lift the hold

@@ -44,7 +44,7 @@ def me(identity: Identity = Depends(get_identity), db: Session = Depends(get_ses
             tenant_id=p.tenant_id, name=names[p.tenant_id],
             roles=sorted(r.value for r in p.roles),
             permissions=sorted(x.value for x in p.permissions),
-            domains=sorted(p.tenant.domains),
+            domains=list(p.domains),
         ) for p in found],
         deployment_profile=settings.deployment_profile,
         provider_mode=gateway.router.mode,

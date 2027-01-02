@@ -196,6 +196,31 @@ def main() -> None:
         PostgresStore(embedder, reranker, wide), "relevance",
         [0.0, 0.0001, 0.0003, 0.001, 0.003, 0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5])
 
+    def domain_check(store, split):
+        """How often the store says that a question concerns another domain than
+        the declared one: wrongly, if it was declared correctly, and rightly, if
+        each other domain is declared instead. See Gateway.other_domains."""
+        added = questions = noticed = misdeclared = 0
+        missed = []
+        with Session(runtime) as db:
+            bind_tenant(db, TENANT)
+            for q in (q for q in data["queries"] if q["split"] == split):
+                questions += 1
+                own = store.search(db, scope, q["query"], q["domain"]).domains
+                added += own != [q["domain"]]
+                if not q["relevant"]:
+                    continue  # nothing shows which domain it belongs to
+                for other in (d for d in domains if d != q["domain"]):
+                    misdeclared += 1
+                    found = store.search(db, scope, q["query"], other).domains
+                    # An empty list also counts: then the rules of all domains apply.
+                    if not found or q["domain"] in found:
+                        noticed += 1
+                    else:
+                        missed.append({"id": q["id"], "declared": other, "query": q["query"]})
+        return {"declared_correctly": questions, "rules_added_or_unclear": added,
+                "declared_wrongly": misdeclared, "right_domain_added": noticed, "missed": missed}
+
     variants = {
         "lexical": LexicalOnly(embedder, None, options()),
         "dense": DenseOnly(embedder, None, options()),
@@ -212,7 +237,9 @@ def main() -> None:
     report = {
         "dataset": {"file": "evaluation/retrieval/dataset.json", "synthetic": True,
                     "documents": len(data["documents"]), "chunks": chunks,
-                    "queries": len(data["queries"])},
+                    "queries": len(data["queries"]),
+                    "queries_by_split": {s: sum(q["split"] == s for q in data["queries"])
+                                         for s in ("dev", "test")}},
         "environment": {"machine": platform.machine(), "system": platform.platform(),
                         "python": platform.python_version(),
                         "postgres": owner.connect().execute(text("SHOW server_version")).scalar(),
@@ -241,6 +268,8 @@ def main() -> None:
                      "expected": q["relevant"], "returned": docs})
         report["test"][name]["fully_correct_by_category"] = {
             c: f"{a}/{b}" for c, (a, b) in sorted(by_category.items())}
+    shipped = PostgresStore(embedder, None, options(min_similarity=similarity))
+    report["domain_check"] = {split: domain_check(shipped, split) for split in ("dev", "test")}
     if args.plans:
         report["plans_at_20000_chunks"] = plans(owner, runtime, PostgresStore, embedder, scope)
     if args.out:

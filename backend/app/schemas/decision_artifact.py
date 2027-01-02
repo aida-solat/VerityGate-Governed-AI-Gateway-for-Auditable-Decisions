@@ -7,11 +7,12 @@ from .evaluation_result import EvaluationResult
 
 MAX_PROMPT = 8_000
 MAX_METADATA = 4_000
+MAX_DEPTH = 20
 
 
 class CompletionRequest(BaseModel):
-    """`domain` and `risk_level` are requests. The tenant's configuration
-    decides which domains exist, and can only raise the risk level."""
+    """`domain` and `risk_level` are claims. The server decides which policies
+    and which risk level apply, and can only make both stricter."""
     model_config = ConfigDict(extra="forbid")
 
     prompt: str = Field(..., min_length=1, max_length=MAX_PROMPT)
@@ -31,6 +32,12 @@ class CompletionRequest(BaseModel):
     def _bounded(cls, value: dict) -> dict:
         if len(str(value)) > MAX_METADATA:
             raise ValueError(f"metadata is limited to {MAX_METADATA} characters")
+        level: list = [value]
+        for _ in range(MAX_DEPTH):
+            level = [child for item in level if isinstance(item, (dict, list))
+                     for child in (item.values() if isinstance(item, dict) else item)]
+        if level:
+            raise ValueError(f"metadata is limited to {MAX_DEPTH} levels")
         return value
 
     @field_validator("prompt")
@@ -115,4 +122,5 @@ class DecisionOutcome(BaseModel):
     corrected: bool = False
     created_at: str
     reviewed_at: Optional[str] = None
+    erased: bool = False                # an operator removed the text; the record stays
     receipt: Receipt                    # of the event that set the current status

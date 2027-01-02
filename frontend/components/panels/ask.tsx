@@ -72,6 +72,10 @@ export function AskPanel({ api, onError, domains }: PanelProps & { domains: stri
             </Select>
           </div>
         </div>
+        <p className="mt-2 text-xs text-slate-500">
+          Both are only your claim. The server adds the rules of every other domain that the question
+          concerns, and can raise the risk.
+        </p>
         <div className="mt-3 flex items-center gap-2">
           <Checkbox id="rag" checked={useRag} onCheckedChange={(v) => setUseRag(v === true)} />
           <Label htmlFor="rag" className="cursor-pointer">Search the evidence</Label>
@@ -103,7 +107,10 @@ export function AskPanel({ api, onError, domains }: PanelProps & { domains: stri
             <div className="flex flex-wrap gap-2">
               <Chip>faithfulness {resp.evaluation.faithfulness}</Chip>
               <Chip>coverage {resp.evaluation.citation_coverage}</Chip>
-              <Chip>policy {resp.evaluation.policy} @ {resp.evaluation.policy_version.slice(0, 8)}</Chip>
+              <Chip>
+                policy {[resp.evaluation.policy, ...resp.evaluation.combined_with].join(" + ")}
+                {" @ "}{resp.evaluation.policy_version.slice(0, 8)}
+              </Chip>
               <Chip>judge {resp.evaluation.judge}
                 {resp.evaluation.judge_fallback_reason && ` (${resp.evaluation.judge_fallback_reason})`}
               </Chip>
@@ -155,7 +162,9 @@ function MyDecision({ api, onError, id, status, gate, domain }:
       {outcome && (
         <p className="mt-2 text-sm text-slate-300">
           {outcome.corrected && <span className="text-amber-300">Corrected by a reviewer: </span>}
-          {outcome.output ?? "No answer was released."}
+          {outcome.output ?? (outcome.erased
+            ? "The text of this decision was erased. Its record remains."
+            : "No answer was released.")}
         </p>
       )}
     </div>

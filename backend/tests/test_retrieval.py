@@ -97,7 +97,7 @@ def store():
 
 def document(body, **kw):
     return DocumentInput(**{"title": "Rules", "source": "manual", "domain": "underwriting",
-                            "text": body, **kw})
+                            "classification": Classification.internal, "text": body, **kw})
 
 
 def publish(pg, store, doc_id, doc, tenant=ACME):
@@ -181,8 +181,8 @@ def private(pg, store):
     (scope(groups=("team-x", "y")), "underwriting", {"open", "team"}),
     (scope(clearance=0), "underwriting", set()),
     (scope(), "logistics", {"elsewhere"}),
-    (scope(), "default", {"open", "elsewhere"}),
-    (scope(domains=("underwriting",)), "default", {"open"}),
+    (scope(), None, {"open", "elsewhere"}),
+    (scope(domains=("underwriting",)), None, {"open"}),
     (scope(domains=("underwriting",)), "logistics", set()),
     (scope(BOREALIS), "underwriting", {"open"}),
 ])

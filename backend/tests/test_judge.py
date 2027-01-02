@@ -93,3 +93,16 @@ def test_perfect_judge_cannot_release_a_banned_phrase(make_gateway, db, operator
                            use_llm_judge=True, judge_provider="anthropic")
     r = run_gateway(gateway.complete(CompletionRequest(prompt=GROUNDED, domain="logistics", use_rag=False), operator, db))
     assert r.evaluation.judge == "llm:anthropic" and r.status.value == "rejected"
+
+
+def test_the_judges_sentence_is_not_kept(make_gateway, db, operator):
+    """It can quote an answer that is withheld now, or erased later."""
+    judging = ScriptedProvider("anthropic", '{"faithfulness": 1, "policy_score": 1, '
+                                            '"rationale": "It says: pay nine million."}', quality=0)
+    gateway = make_gateway(ScriptedProvider("openai", "Pay nine million."), judging,
+                           use_llm_judge=True, judge_provider="anthropic")
+    r = run_gateway(gateway.complete(CompletionRequest(
+        prompt=GROUNDED, domain="underwriting", risk_level="high"), operator, db))
+    assert r.evaluation.judge == "llm:anthropic" and r.status.value == "needs_review"
+    assert "nine million" not in r.model_dump_json()
+    assert "nine million" not in ledger.list_events(db, decision_id=r.decision_id)[0].envelope

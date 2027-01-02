@@ -329,6 +329,26 @@ def test_redaction_erases_text_and_keeps_the_chain_valid(ledger_db):
         review(ledger_db)
 
 
+@pytest.mark.parametrize("note", [None, "Nothing left to approve."])
+def test_a_review_after_an_erasure_is_no_tampering(ledger_db, note):
+    """The reviewer opened the text, then it was erased, then they rejected it.
+    Their note was reported as tampering until 1.3.0-dev."""
+    add(ledger_db)
+    ravi = ledger_db.principal("ravi")
+    with ledger_db.session(subject="ravi") as db:
+        ledger.open_for_review(db, ravi, "d1", lambda *_: True)
+        db.rollback()
+        with LedgerDb(ledger_db.owner_url, ledger_db.owner_url).session() as owner:
+            ledger.redact_content(owner, "d1", "erasure request")
+        ledger.record_review(db, ravi, "d1", ReviewRequest(decision="reject", note=note),
+                             lambda *_: None)
+    assert verify(ledger_db)["valid"]
+    ledger_db.tamper("UPDATE decision_content SET review_note = 'forged'")
+    assert verify(ledger_db)["reason"] == "review_note tampered"
+    ledger_db.tamper("UPDATE decision_content SET review_note = NULL, output = 'back again'")
+    assert not verify(ledger_db)["valid"]
+
+
 def test_the_api_role_cannot_rewrite_history(ledger_db):
     if ledger_db.engine.dialect.name != "postgresql":
         pytest.skip("SQLite has no roles")

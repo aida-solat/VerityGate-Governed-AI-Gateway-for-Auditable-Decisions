@@ -18,3 +18,10 @@ banned_claims:
   - no risk
 require_human_review:
   - high
+decision_phrases:
+  - should this patient
+  - should the patient
+  - should we prescribe
+  - should we discharge
+  - should we administer
+  - can we discharge

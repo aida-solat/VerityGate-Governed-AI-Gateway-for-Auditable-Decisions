@@ -1,12 +1,14 @@
 import hmac
+import json
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DataError, SQLAlchemyError
 
 from . import __version__, demo_data, migrate
 from .api import admin, complete, ledger, policies, review, session
@@ -14,7 +16,8 @@ from .api.deps import demo_issuer, settings, store
 from .body_limit import BodyLimit
 from .db import LedgerUnavailable, SessionLocal, engine
 from .governance.checkpoints import CheckpointStale
-from .governance.ledger import ReleaseBlocked
+from .governance.ledger import ContentErased, ReleaseBlocked
+from .governance.policy import PolicyConflict
 from .idempotency import IdempotencyConflict
 from .limits.admission import Overloaded
 from .providers.errors import ProviderSelectionError
@@ -81,6 +84,21 @@ def _error(status: int, error: str, message: str, headers: dict | None = None,
                         content={"detail": {"error": error, "message": message, **extra}})
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_input(_: Request, exc: RequestValidationError) -> Response:
+    """FastAPI's list format without the refused values. Echoing them fails if
+    they are what JSON or UTF-8 cannot express, such as NaN or half an emoji."""
+    problems = [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
+    return Response(json.dumps({"detail": problems}), status_code=422,
+                    media_type="application/json")
+
+
+@app.exception_handler(DataError)
+async def unusable_value(_: Request, exc: DataError) -> JSONResponse:
+    logger.info("refused a value the database cannot store: %s", type(exc.orig).__name__)
+    return _error(422, "invalid_value", "A value cannot be stored. Nothing was done.")
+
+
 @app.exception_handler(AccessDenied)
 async def access_denied(_: Request, exc: AccessDenied) -> JSONResponse:
     if exc.reason in ("tenant_required", "domain_required"):
@@ -110,8 +128,22 @@ async def idempotency_conflict(_: Request, exc: IdempotencyConflict) -> JSONResp
         "key_reused": "This key was used for a different request or under other access rights.",
         "in_progress": "The first request with this key is still running.",
         "evidence_changed": "The evidence of this decision changed. Ask again with a new key.",
+        "policy_changed": "The rules for this decision changed. Ask again with a new key.",
         "claim_lost": CLAIM_LOST,
     }[exc.reason])
+
+
+@app.exception_handler(ContentErased)
+async def content_erased(_: Request, exc: ContentErased) -> JSONResponse:
+    # Gone, not a conflict: no retry will ever bring the text back.
+    return _error(410, "content_erased",
+                  "The text of this decision was erased. Its record remains. Nothing was asked "
+                  "again. Use a new key to ask again.", request_id=exc.decision_id)
+
+
+@app.exception_handler(PolicyConflict)
+async def policy_conflict(_: Request, exc: PolicyConflict) -> JSONResponse:
+    return _error(422, "policy_conflict", f"Nothing was released: {exc}.")
 
 
 @app.exception_handler(CompletionFailed)

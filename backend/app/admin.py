@@ -4,6 +4,7 @@
     python -m app.admin member ID SUBJECT --roles admin [--clearance 2]
     python -m app.admin redact ID DECISION_ID --reason "erasure request 41"
     python -m app.admin verify ID
+    python -m app.admin widened ID         documents that were better protected before
     python -m app.admin verify-legacy
     python -m app.admin seed-demo          synthetic tenants (not in shared)
     python -m app.admin cache-clear        drop this deployment's Redis entries
@@ -18,14 +19,14 @@ import json
 import sys
 from pathlib import Path
 
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .db import bind_tenant, ledger_write, make_engine
+from .db import Tenant, bind_tenant, ledger_write, make_engine
 from .governance import ledger, legacy_ledger
 from .security.access import Classification, Role, TenantConfig
-from .security.directory import put_member, put_tenant
+from .security.directory import list_members, put_member, put_tenant
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("decision_id")
     p.add_argument("--reason", required=True)
     sub.add_parser("verify").add_argument("id")
+    sub.add_parser("widened").add_argument("id")
     for name in ("verify-legacy", "seed-demo", "cache-clear"):
         sub.add_parser(name)
     args = parser.parse_args(argv)
@@ -81,6 +83,10 @@ def main(argv: list[str] | None = None) -> int:
             result = ledger.verify_chain(db)
             print(json.dumps(result, indent=2))
             return 0 if result["valid"] else 1
+        if args.command == "widened":
+            found = _widened(db, args.id)
+            print(json.dumps(found, indent=2))
+            return 1 if found else 0
         if args.command == "redact":
             event = ledger.redact_content(db, args.decision_id, args.reason)
             print(f"redacted; event {event.seq} {event.event_hash}")
@@ -102,7 +108,47 @@ def main(argv: list[str] | None = None) -> int:
             db.flush()
             event = ledger.append(db, event_type, change, principal=None)
         print(f"done; event {event.seq} {event.event_hash}")
+        tenant_now = db.get(Tenant, args.id)
+        assert tenant_now is not None
+        _warn_without_reviewer(db, TenantConfig.model_validate_json(tenant_now.config))
     return 0
+
+
+def _widened(db: Session, tenant_id: str) -> list[dict]:
+    """Documents in use that an earlier revision protected better. Earlier 1.3
+    builds widened access when a revision left out its access rules."""
+    if db.get_bind().dialect.name != "postgresql":
+        raise SystemExit("only PostgreSQL keeps earlier revisions")
+    if db.get(Tenant, tenant_id) is None:
+        raise SystemExit(f"no such tenant: {tenant_id}")
+    revisions: dict[str, list[dict]] = {}
+    for row in db.execute(text(
+            "SELECT DISTINCT doc_id, revision, domain, classification, groups, active "
+            "FROM evidence_chunks WHERE tenant_id = :t ORDER BY doc_id, revision"),
+            {"t": tenant_id}).mappings():
+        revisions.setdefault(row["doc_id"], []).append(dict(row))
+    found = []
+    for *earlier, now in revisions.values():
+        for old in earlier:
+            groups = set(old["groups"])
+            if now["active"] and (
+                    now["classification"] < old["classification"]
+                    or now["domain"] != old["domain"]
+                    or groups and not (now["groups"] and set(now["groups"]) <= groups)):
+                found.append({"doc_id": now["doc_id"], "before": old, "now": now})
+                break
+    return found
+
+
+def _warn_without_reviewer(db: Session, config: TenantConfig) -> None:
+    """A question can concern every domain, and its reviewer needs them all."""
+    for member in list_members(db):
+        groups = set(json.loads(member.groups))
+        if (member.active and Role.reviewer.value in json.loads(member.roles)
+                and all(not r.groups or groups & set(r.groups) for r in config.domains.values())):
+            return
+    print("warning: no reviewer may work in every domain. Questions under a general-purpose "
+          "domain, or without matching evidence, can then be reviewed by nobody.", file=sys.stderr)
 
 
 def _verify_legacy(db: Session) -> int:

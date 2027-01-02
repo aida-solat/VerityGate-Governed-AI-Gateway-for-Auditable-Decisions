@@ -2,7 +2,15 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..governance import ledger
 from ..observability import GATE_OUTCOMES
-from ..schemas import GateStatus, LedgerEntry, QueueItem, ReviewContent, ReviewRequest
+from ..schemas import (
+    DecidedItem,
+    GateStatus,
+    LedgerEntry,
+    QueueItem,
+    ReviewContent,
+    ReviewNote,
+    ReviewRequest,
+)
 from ..security.access import Permission
 from ..service import Gateway
 from .deps import RequestContext, authorize, get_gateway
@@ -17,7 +25,8 @@ MESSAGES = {
     "content_redacted": "the text of this decision was redacted",
     "banned_by_current_policy": "the answer contains a phrase the policy bans",
     "evidence_changed": "the cited evidence changed or was withdrawn",
-    "domain_not_authorized": "the tenant no longer has this domain",
+    "domain_not_authorized": "you or your company may not work in this domain",
+    "not_reviewed": "this decision has not been reviewed",
 }
 
 
@@ -32,13 +41,45 @@ def _not_found() -> HTTPException:
 
 @router.get("/queue", response_model=list[QueueItem])
 def review_queue(ctx: RequestContext = Depends(authorize(Permission.review))) -> list[QueueItem]:
-    """Decisions waiting for a person. Shows why, not what was said."""
+    """Decisions waiting for a person, the longest waiting first, up to 100.
+    Shows why, not what was said."""
     return [
         QueueItem(**e.model_dump(include=set(QueueItem.model_fields)),
                   failed_checks=e.provenance["evaluation"]["failed_checks"],
                   human_review_required=e.provenance["evaluation"]["human_review_required"])
-        for e in ledger.list_entries(ctx.db, status=GateStatus.needs_review.value)
+        for e in ledger.list_entries(ctx.db, status=GateStatus.needs_review.value,
+                                     domains=ctx.principal.domains, oldest_first=True)
     ]
+
+
+@router.get("/decided", response_model=list[DecidedItem])
+def decided(ctx: RequestContext = Depends(authorize(Permission.review))) -> list[DecidedItem]:
+    """Reviewed decisions, newest first. Without any text."""
+    return [DecidedItem(**e.model_dump(include=set(DecidedItem.model_fields)))
+            for e in ledger.list_entries(ctx.db, reviewed=True, domains=ctx.principal.domains)]
+
+
+@router.post("/{decision_id}/note", response_model=ReviewNote)
+def read_note(
+    decision_id: str,
+    ctx: RequestContext = Depends(authorize(Permission.review_notes)),
+    gateway: Gateway = Depends(get_gateway),
+) -> ReviewNote:
+    """Why the reviewer decided as they did, for reviewers and auditors. The
+    access is recorded first. Refused to the requester, and to anyone whose
+    clearance does not cover the decision's evidence."""
+    try:
+        row, note, erased = ledger.read_note(
+            ctx.db, ctx.principal, decision_id,
+            lambda db, citations: gateway.store.may_read(db, ctx.principal.scope, citations))
+    except ledger.DecisionNotFound:
+        raise _not_found() from None
+    except ledger.ReviewConflict as exc:
+        raise _conflict(exc) from None
+    return ReviewNote(
+        decision_id=decision_id, reviewer_subject=row.reviewer_subject or "",
+        review_action=row.review_action or "", reviewed_at=row.reviewed_at or "",
+        note=note, erased=erased)
 
 
 @router.post("/{decision_id}/open", response_model=ReviewContent)
@@ -77,7 +118,9 @@ def submit_review(
     def approval_check(db, row, content) -> str | None:
         citations = ledger.stored_citations(content)
         text = req.corrected_output or content.output
-        return gateway.approval_problem(ctx.principal, db, row.domain, text, citations)
+        entry = ledger.get_entry(db, row.decision_id)
+        assert entry is not None
+        return gateway.approval_problem(ctx.principal, db, entry, text, citations)
 
     try:
         entry = ledger.record_review(ctx.db, ctx.principal, decision_id, req, approval_check)

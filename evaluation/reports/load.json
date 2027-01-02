@@ -2,131 +2,131 @@
  "scenarios": {
   "retrieval, 1 client": {
    "clients": 1,
-   "samples": 109,
+   "samples": 108,
    "seconds": 6.0,
-   "requests_per_second": 18.1,
-   "answered_per_second": 18.1,
-   "p50_ms": 55.0,
-   "p95_ms": 58.6,
-   "p99_ms": 72.8,
-   "answered_p95_ms": 58.6,
+   "requests_per_second": 17.9,
+   "answered_per_second": 17.9,
+   "p50_ms": 55.6,
+   "p95_ms": 58.4,
+   "p99_ms": 65.2,
+   "answered_p95_ms": 58.4,
    "status_codes": {
-    "200": 109
+    "200": 108
    },
    "errors": {},
    "cached": 0,
    "gate": {
-    "warned": 109
+    "warned": 108
    },
    "stage_median_ms": {
     "cache": 0.3,
-    "retrieval": 33.7,
+    "retrieval": 34.1,
     "generation": 13.0,
     "evaluation": 0.5,
     "ledger": 3.8,
     "queue": 0.0,
-    "total": 52.8
+    "total": 53.4
    }
   },
   "retrieval, 8 clients": {
    "clients": 8,
-   "samples": 408,
+   "samples": 396,
    "seconds": 6.1,
-   "requests_per_second": 67.4,
-   "answered_per_second": 67.4,
-   "p50_ms": 118.2,
-   "p95_ms": 161.8,
-   "p99_ms": 175.6,
-   "answered_p95_ms": 161.8,
+   "requests_per_second": 65.2,
+   "answered_per_second": 65.2,
+   "p50_ms": 120.7,
+   "p95_ms": 170.6,
+   "p99_ms": 223.3,
+   "answered_p95_ms": 170.6,
    "status_codes": {
-    "200": 408
+    "200": 396
    },
    "errors": {},
    "cached": 0,
    "gate": {
-    "allowed": 211,
-    "warned": 197
+    "warned": 192,
+    "allowed": 204
    },
    "stage_median_ms": {
     "cache": 1.5,
-    "retrieval": 65.0,
-    "generation": 15.3,
+    "retrieval": 64.6,
+    "generation": 15.6,
     "evaluation": 0.9,
-    "ledger": 11.5,
+    "ledger": 11.7,
     "queue": 0.0,
-    "total": 106.9
+    "total": 107.8
    }
   },
   "cached answer, 8 clients": {
    "clients": 8,
-   "samples": 2614,
+   "samples": 2204,
    "seconds": 6.0,
-   "requests_per_second": 434.8,
-   "answered_per_second": 434.8,
-   "p50_ms": 17.7,
-   "p95_ms": 21.6,
-   "p99_ms": 34.5,
-   "answered_p95_ms": 21.6,
+   "requests_per_second": 366.0,
+   "answered_per_second": 366.0,
+   "p50_ms": 26.7,
+   "p95_ms": 33.9,
+   "p99_ms": 47.3,
+   "answered_p95_ms": 33.9,
    "status_codes": {
-    "200": 2614
+    "200": 2204
    },
    "errors": {},
-   "cached": 2606,
+   "cached": 2196,
    "gate": {
-    "allowed": 2614
+    "allowed": 2204
    },
    "stage_median_ms": {
-    "cache": 3.3,
-    "retrieval": 50.1,
-    "generation": 12.7,
+    "cache": 4.7,
+    "retrieval": 39.6,
+    "generation": 14.2,
     "evaluation": 0.7,
-    "ledger": 5.6,
+    "ledger": 8.2,
     "queue": 0.0,
-    "total": 12.5
+    "total": 18.9
    }
   },
   "no retrieval, 8 clients": {
    "clients": 8,
-   "samples": 1733,
+   "samples": 1442,
    "seconds": 6.0,
-   "requests_per_second": 287.6,
-   "answered_per_second": 287.6,
-   "p50_ms": 28.2,
-   "p95_ms": 37.4,
-   "p99_ms": 45.7,
-   "answered_p95_ms": 37.4,
+   "requests_per_second": 239.5,
+   "answered_per_second": 239.5,
+   "p50_ms": 32.3,
+   "p95_ms": 42.0,
+   "p99_ms": 50.0,
+   "answered_p95_ms": 42.0,
    "status_codes": {
-    "200": 1733
+    "200": 1442
    },
    "errors": {},
    "cached": 0,
    "gate": {
-    "needs_review": 1733
+    "needs_review": 1442
    },
    "stage_median_ms": {
-    "cache": 0.5,
-    "generation": 11.8,
+    "cache": 1.0,
+    "generation": 12.4,
     "evaluation": 0.1,
-    "ledger": 6.9,
+    "ledger": 7.6,
     "queue": 0.0,
-    "total": 22.5
+    "total": 26.0
    }
   },
   "provider outage, 8 clients": {
    "clients": 8,
-   "samples": 189,
+   "samples": 184,
    "seconds": 6.3,
-   "requests_per_second": 30.1,
+   "requests_per_second": 29.2,
    "answered_per_second": 0.0,
-   "p50_ms": 257.2,
-   "p95_ms": 322.0,
-   "p99_ms": 360.1,
+   "p50_ms": 270.0,
+   "p95_ms": 325.4,
+   "p99_ms": 355.9,
    "answered_p95_ms": null,
    "status_codes": {
-    "503": 189
+    "503": 184
    },
    "errors": {
-    "provider_failure": 189
+    "provider_failure": 184
    },
    "cached": 0,
    "gate": {},
@@ -134,61 +134,61 @@
   },
   "overload: 80 clients of one tenant": {
    "clients": 80,
-   "samples": 1451,
+   "samples": 1560,
    "seconds": 6.5,
-   "requests_per_second": 223.1,
-   "answered_per_second": 43.0,
-   "p50_ms": 251.3,
-   "p95_ms": 1116.3,
-   "p99_ms": 1415.7,
-   "answered_p95_ms": 1431.4,
+   "requests_per_second": 240.2,
+   "answered_per_second": 42.0,
+   "p50_ms": 232.4,
+   "p95_ms": 923.6,
+   "p99_ms": 1497.4,
+   "answered_p95_ms": 1505.1,
    "status_codes": {
-    "200": 280,
-    "503": 1171
+    "200": 273,
+    "503": 1287
    },
    "errors": {
-    "queue_full": 1171
+    "queue_full": 1287
    },
    "cached": 0,
    "gate": {
-    "warned": 280
+    "warned": 273
    },
    "stage_median_ms": {
-    "cache": 4.1,
-    "retrieval": 173.4,
-    "generation": 24.8,
+    "cache": 4.8,
+    "retrieval": 147.5,
+    "generation": 25.4,
     "evaluation": 1.4,
-    "ledger": 59.3,
-    "queue": 250.2,
-    "total": 548.5
+    "ledger": 99.9,
+    "queue": 277.6,
+    "total": 580.0
    }
   },
   "overload: 1 client of the other tenant": {
    "clients": 1,
-   "samples": 20,
-   "seconds": 4.2,
-   "requests_per_second": 4.7,
-   "answered_per_second": 4.7,
-   "p50_ms": 208.5,
-   "p95_ms": 375.5,
-   "p99_ms": 375.5,
-   "answered_p95_ms": 375.5,
+   "samples": 22,
+   "seconds": 4.0,
+   "requests_per_second": 5.5,
+   "answered_per_second": 5.5,
+   "p50_ms": 182.4,
+   "p95_ms": 362.2,
+   "p99_ms": 364.8,
+   "answered_p95_ms": 362.2,
    "status_codes": {
-    "200": 20
+    "200": 22
    },
    "errors": {},
    "cached": 0,
    "gate": {
-    "allowed": 20
+    "allowed": 22
    },
    "stage_median_ms": {
-    "cache": 1.7,
-    "retrieval": 141.2,
-    "generation": 17.1,
-    "evaluation": 0.9,
-    "ledger": 14.1,
+    "cache": 1.4,
+    "retrieval": 97.6,
+    "generation": 16.7,
+    "evaluation": 0.5,
+    "ledger": 13.3,
     "queue": 0.0,
-    "total": 194.7
+    "total": 147.9
    }
   }
  },
@@ -209,6 +209,6 @@
   "model": "mock, about 10 ms",
   "retrieval": "hybrid with rerank, real local models",
   "client": "same machine, so it competes for the same cores",
-  "events_stored": 5375
+  "events_stored": 4651
  }
 }

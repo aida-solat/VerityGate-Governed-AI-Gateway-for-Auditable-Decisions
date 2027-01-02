@@ -14,7 +14,7 @@ Commands run from `backend/` with the settings of the deployment. "As the owner"
    python -m app.admin member example <subject from the identity provider> --roles admin
    ```
 
-   `tenant.json` needs `domains`, for example `{"domains": {"underwriting": {"min_risk": "medium"}}, "default_domain": "underwriting"}`. Limits and `approved_providers` are optional.
+   `tenant.json` needs `domains`, for example `{"domains": {"underwriting": {"min_risk": "medium"}}, "default_domain": "underwriting"}`. Limits and `approved_providers` are optional. Add `"groups": ["credit-risk"]` to a domain to reserve it for members of that group, and `"min_risk": "high"` if every request in it is a decision.
 5. Start the API. It refuses to start if something is unsafe, and says what.
 6. `GET /ready` must return 200.
 
@@ -25,6 +25,8 @@ Admins manage members with `PUT /members/{subject}`. Set `"active": false` to re
 ## Evidence
 
 `PUT /evidence/{doc_id}` publishes a new revision at once, or not at all. `DELETE` withdraws it from search and from cached answers. The old text stays in the database so that earlier citations can be checked. There is no command yet that erases it.
+
+A revision keeps the domain, classification and groups it does not mention, and cannot widen them. `python -m app.admin widened <tenant>` lists documents that were widened by earlier builds. If a document was classified too strictly, withdraw it and publish the text under a new ID.
 
 ## Policies and settings
 
@@ -71,7 +73,10 @@ Publish the `.checkpoints.jsonl` files and `trust.json` to storage that others c
 
 ## Erasing a decision's text
 
-As the owner: `python -m app.admin redact <tenant> <decision ID> --reason "..."`. The digests and the event stay. Copies in backups and Redis (up to an hour) are not affected.
+As the owner: `python -m app.admin redact <tenant> <decision ID> --reason "..."`. The digests and the event stay. From then on, a retry gets 410 and the cache no longer serves the text. Two kinds of copies remain:
+
+- An answer that was reused from the cache is a decision of its own. Find them in `GET /ledger` by `provenance.cache.source_decision_id`, and erase each.
+- Redis keeps the entry for up to an hour, unused. Run `cache-clear` to remove it now. Backups keep it until they expire.
 
 ## Clearing the cache
 

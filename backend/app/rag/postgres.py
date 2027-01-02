@@ -37,6 +37,8 @@ from .base import (
     Published,
     RetrievalUnavailable,
     SearchResult,
+    matching_domains,
+    settle_access,
 )
 from .models import Embedder, Reranker
 
@@ -94,7 +96,7 @@ class PostgresStore:
             raise RetrievalUnavailable("database") from exc
         return f"{version or 0}"
 
-    def search(self, db: Session, scope: AccessScope, query: str, domain: str,
+    def search(self, db: Session, scope: AccessScope, query: str, domain: str | None,
                allow_degraded: bool = False) -> SearchResult:
         degraded: list[str] = []
         vector = None
@@ -108,6 +110,7 @@ class PostgresStore:
                 corpus_version = self.corpus_version(db, scope.tenant_id)
                 lexical = self._lexical(db, scope, query, domain)
                 dense = self._dense(db, scope, vector, domain) if vector is not None else []
+                best = self._best_per_domain(db, scope, vector) if vector is not None else {}
         except DBAPIError as exc:
             raise RetrievalUnavailable("database") from exc
 
@@ -121,7 +124,8 @@ class PostgresStore:
                 self._degrade("reranker", exc, allow_degraded, degraded)
         return SearchResult(
             citations=[self._citation(row) for row in fused[:self.options.top_k]],
-            corpus_version=corpus_version, method=method, degraded=degraded)
+            corpus_version=corpus_version, method=method, degraded=degraded,
+            domains=matching_domains(best, domain))
 
     @staticmethod
     def _degrade(part: str, exc: Exception, allowed: bool, degraded: list[str]) -> None:
@@ -131,13 +135,14 @@ class PostgresStore:
         degraded.append(part)
 
     @staticmethod
-    def _parameters(scope: AccessScope, domain: str) -> dict:
-        domains = list(scope.domains) if domain == "default" else \
+    def _parameters(scope: AccessScope, domain: str | None) -> dict:
+        domains = list(scope.domains) if domain is None else \
             [domain] if domain in scope.domains else []
         return {"tenant": scope.tenant_id, "domains": domains,
                 "clearance": scope.clearance, "groups": list(scope.groups)}
 
-    def _lexical(self, db: Session, scope: AccessScope, query: str, domain: str) -> list[dict]:
+    def _lexical(self, db: Session, scope: AccessScope, query: str,
+                 domain: str | None) -> list[dict]:
         # plainto_tsquery normalizes the words safely; OR lets a question match
         # a passage that shares only some of them.
         rows = db.execute(text(f"""
@@ -153,7 +158,7 @@ class PostgresStore:
         return [dict(r) for r in rows]
 
     def _dense(self, db: Session, scope: AccessScope, vector: np.ndarray,
-               domain: str) -> list[dict]:
+               domain: str | None) -> list[dict]:
         parameters = {**self._parameters(scope, domain), "model": self.embedder.name}
         # Vectors of different models are not comparable.
         if db.execute(text(
@@ -173,6 +178,18 @@ class PostgresStore:
         ranked = sorted((dict(r) for r in rows),
                         key=lambda r: (-r["score"], r["doc_id"], r["chunk"]))
         return [r for r in ranked if r["score"] >= self.options.min_similarity]
+
+    def _best_per_domain(self, db: Session, scope: AccessScope,
+                         vector: np.ndarray) -> dict[str, float]:
+        """Similarity of the closest visible passage of each domain."""
+        rows = db.execute(text(f"""
+            SELECT d.name, c.score FROM unnest(CAST(:domains AS text[])) AS d(name)
+            CROSS JOIN LATERAL (
+                SELECT 1 - (embedding <=> CAST(:vector AS vector)) AS score
+                FROM evidence_chunks WHERE {VISIBLE} AND domain = d.name
+                ORDER BY embedding <=> CAST(:vector AS vector) LIMIT 1) c
+        """), {**self._parameters(scope, None), "vector": _literal(vector)})
+        return {name: score for name, score in rows if score >= self.options.min_similarity}
 
     def _rerank(self, query: str, rows: list[dict]) -> list[dict]:
         assert self.reranker is not None
@@ -198,7 +215,12 @@ class PostgresStore:
         return self._covers(db, scope, citations, VISIBLE)
 
     def may_read(self, db: Session, scope: AccessScope, citations: list[Citation]) -> bool:
-        return self._covers(db, scope, citations, READABLE)
+        if not self._covers(db, scope, citations, READABLE):
+            return False
+        ids = {c.doc_id for c in citations}
+        return ids == set(db.execute(text(f"""
+            SELECT doc_id FROM evidence_documents WHERE {READABLE} AND doc_id = ANY(:ids)
+        """), {**self._parameters(scope, None), "ids": list(ids)}).scalars())
 
     def _covers(self, db: Session, scope: AccessScope, citations: list[Citation],
                 condition: str) -> bool:
@@ -206,7 +228,7 @@ class PostgresStore:
         found = db.execute(text(f"""
             SELECT doc_id, revision, chunk, content_hash FROM evidence_chunks
             WHERE {condition} AND doc_id = ANY(:ids)
-        """), {**self._parameters(scope, "default"), "ids": [c.doc_id for c in citations]})
+        """), {**self._parameters(scope, None), "ids": [c.doc_id for c in citations]})
         return wanted <= {tuple(r) for r in found}
 
     # ----------------------------------------------------------------------
@@ -237,7 +259,10 @@ class PostgresStore:
         """Replace the active revision in the caller's transaction. Readers see
         the old revision or the new one, never a mixture."""
         assert tenant_id == tenant_of(db)
-        doc, key = prepared.document, {"tenant": tenant_id, "doc": doc_id}
+        key = {"tenant": tenant_id, "doc": doc_id}
+        known = self._info(db, tenant_id, doc_id)
+        doc = settle_access(prepared.document, known)
+        assert doc.classification is not None and doc.groups is not None
         document_hash = stable_hash(canonical_json(
             [doc.model_dump(mode="json"), self.embedder.name, chunking.CHUNKER_VERSION]))
         current = db.execute(text("""
@@ -246,7 +271,7 @@ class PostgresStore:
                  AND r.revision = d.last_revision
             WHERE d.tenant_id = :tenant AND d.doc_id = :doc"""), key).first()
         if current and current.active and current.document_hash == document_hash:
-            return Published(self._info(db, tenant_id, doc_id), changed=False)
+            return Published(known, changed=False)
 
         revision = current.last_revision + 1 if current else 1
         meta = {**key, "title": doc.title, "source": doc.source, "domain": doc.domain,
@@ -279,7 +304,9 @@ class PostgresStore:
                 "content_hash": stable_hash(c.text), "vector": _literal(v)}
                for n, (c, v) in enumerate(prepared.chunks)])
         self._bump(db, tenant_id)
-        return Published(self._info(db, tenant_id, doc_id), changed=True)
+        published = self._info(db, tenant_id, doc_id)
+        assert published is not None
+        return Published(published, changed=True)
 
     def revoke(self, db: Session, tenant_id: str, doc_id: str) -> bool:
         key = {"tenant": tenant_id, "doc": doc_id}
@@ -309,10 +336,10 @@ class PostgresStore:
              AND r.doc_id = d.doc_id AND r.revision = d.last_revision
         WHERE d.tenant_id = :tenant"""
 
-    def _info(self, db: Session, tenant_id: str, doc_id: str) -> DocumentInfo:
+    def _info(self, db: Session, tenant_id: str, doc_id: str) -> DocumentInfo | None:
         row = db.execute(text(f"{self._INFO} AND d.doc_id = :doc"),
-                         {"tenant": tenant_id, "doc": doc_id}).mappings().one()
-        return DocumentInfo(**{**row, "classification": Classification(row["classification"])})
+                         {"tenant": tenant_id, "doc": doc_id}).mappings().first()
+        return row and DocumentInfo(**{**row, "classification": Classification(row["classification"])})
 
     def documents(self, db: Session, tenant_id: str) -> list[DocumentInfo]:
         rows = db.execute(text(f"{self._INFO} ORDER BY d.doc_id"), {"tenant": tenant_id})

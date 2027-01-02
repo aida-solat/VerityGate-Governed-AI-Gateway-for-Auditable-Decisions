@@ -149,7 +149,8 @@ check("API killed under load", "ledger is valid", state["valid"], events=state["
 
 run = uuid.uuid4().hex[:8]  # the stack may hold documents of earlier drills
 DOC, TOPIC = f"drill-{run}", f"giraffe{run}"
-document = {"title": "Drill", "source": "drill", "domain": "underwriting", "text": "\n\n".join(
+document = {"title": "Drill", "source": "drill", "domain": "underwriting", "classification": 1,
+            "text": "\n\n".join(
     f"Drill paragraph {i} about the {TOPIC} protocol and its many steps." for i in range(1500))}
 outcome = {}
 importer = threading.Thread(target=lambda: outcome.update(

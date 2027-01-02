@@ -6,7 +6,7 @@
    "step": "start",
    "check": "ledger is valid",
    "passed": true,
-   "events": 3
+   "events": 117
   },
   {
    "step": "redis down",
@@ -38,7 +38,7 @@
    "step": "postgres back",
    "check": "the API recovers without a restart",
    "passed": true,
-   "seconds": 0.3
+   "seconds": 0.4
   },
   {
    "step": "postgres back",
@@ -49,9 +49,9 @@
    "step": "API killed under load",
    "check": "the kill hit running requests",
    "passed": true,
-   "answered": 25,
+   "answered": 17,
    "lost": 6,
-   "restart_seconds": 1.6
+   "restart_seconds": 2.2
   },
   {
    "step": "API killed under load",
@@ -73,7 +73,7 @@
    "step": "API killed under load",
    "check": "ledger is valid",
    "passed": true,
-   "events": 36
+   "events": 142
   },
   {
    "step": "API killed during import",
@@ -100,7 +100,7 @@
    "step": "backup and restore",
    "check": "the restored ledger is valid with the same head",
    "passed": true,
-   "events": 39
+   "events": 145
   }
  ]
 }

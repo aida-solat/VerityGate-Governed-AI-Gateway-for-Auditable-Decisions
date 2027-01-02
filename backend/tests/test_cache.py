@@ -166,7 +166,8 @@ def test_corpus_policy_and_config_changes_invalidate(make_gateway, provider, db,
     run(gateway, db)
 
     store = gateway.store
-    document = DocumentInput(title="t", source="s", domain="underwriting", text="New rule.")
+    document = DocumentInput(title="t", source="s", domain="underwriting", text="New rule.",
+                             classification=1)
     store.publish(db, ACME, "policy-003", store.prepare(document))
     assert not run(gateway, db).cached
     assert run(gateway, db).cached
@@ -228,3 +229,24 @@ def test_only_allowed_answers_are_cached(make_gateway, db, run):
     gateway = make_gateway(ScriptedProvider("openai", "Approval is guaranteed."))
     assert run(gateway, db).status.value == "rejected"
     assert len(gateway.cache) == 0
+
+
+def test_a_cached_answer_cannot_be_moved_to_another_question(make_gateway, provider, db, run):
+    """The entry is genuine, and so is its source decision. Only the key is wrong."""
+    gateway = make_gateway(provider)
+    run(gateway, db)
+    run(gateway, db, GROUNDED + " Again?")
+    first, second = gateway.cache._entries
+    entries = gateway.cache._entries
+    entries[first] = (*entries[first][:3], entries[second][3])
+    assert not run(gateway, db).cached
+
+
+@pytest.mark.parametrize("field,value", [
+    ("domain", "logistics"), ("risk_level", "high"), ("requested_risk", "high")])
+def test_altered_labels_of_a_cached_answer_are_noticed(make_gateway, provider, db, run, field, value):
+    gateway = make_gateway(provider)
+    run(gateway, db)
+    (_, (_, _, _, payload)), = gateway.cache._entries.items()
+    payload[field] = value
+    assert not run(gateway, db).cached

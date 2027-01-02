@@ -6,7 +6,8 @@ flowchart LR
     A --> L1[Rate limit and admission]
     L1 --> C{Same request cached<br/>for the same access?}
     C -->|No| R[Search permitted evidence]
-    R --> P[Approved provider]
+    R --> D[Add the rules of<br/>every domain concerned]
+    D --> P[Approved provider]
     P --> E[Evaluate]
     E --> G[Deterministic gate]
     C -->|Yes| W
@@ -46,7 +47,32 @@ SQLite has no row-level security. That is why it is limited to the demo profile.
 
 ## Policy and gate
 
-Policies are [YAML files](../backend/app/governance/policies), one per domain. Their version is a digest of their content. Invalid files stop startup. The tenant's configuration lists its domains and can raise the minimum risk and narrow the providers.
+Policies are [YAML files](../backend/app/governance/policies), one per domain. Their version is a digest of their content. Invalid files stop startup. The tenant's configuration lists its domains and can raise the minimum risk, narrow the providers, and reserve a domain for members of certain groups.
+
+### Whose rules apply
+
+A request names a domain and a risk level. Both are claims. The server decides which policies apply, records them with the reason, and holds the request to the strictest combination: the highest thresholds, all banned phrases, required citations and mandatory reviews of any of them, and only providers that all of them approve. If no provider is left, the request is refused.
+
+| Request | Rules |
+| --- | --- |
+| A workflow domain, and its evidence matches the question best | That domain |
+| A workflow domain, but evidence of another domain matches at least as well | Both |
+| A question that asks for a decision in the words of another domain, such as "should we approve" for underwriting | Both |
+| Nothing matches, or the search is off, so that nothing shows what it is about | Every domain of the tenant |
+| The general-purpose domain `default`, or no domain if that is the tenant's default | Every domain of the tenant. It searches all of their evidence, so it is never the weaker choice. |
+| A domain the tenant lacks, or the member may not use | Refused |
+
+| Risk | Meaning |
+| --- | --- |
+| Requested | The caller's own statement. `low` and `medium` are for information, `high` is for a decision about a case. |
+| Raised by policy or tenant | The highest minimum of all domains that apply. Set `min_risk: high` where every request is a decision. |
+| Raised by wording | Phrases such as "should we approve" make it `high`, whichever domain is named. |
+
+Matching compares the closest passage of each domain that the caller may see. Together with the phrases it is a safety net and not a classifier. It can only add rules, so an error costs a review. On the synthetic [evaluation](RETRIEVAL.md#does-the-server-notice-the-wrong-domain) it missed 2 of 87 wrongly declared domains. Someone who words a question for one domain and means another can avoid it. It also sees only evidence that the caller may see, so a domain that is reserved for others is recognized by its wording alone. The dependable controls are on the server: give each person or service account only the domains of its workflow, with `groups`, and set their minimum risk.
+
+The same combination is used for the cache key, a second provider, the gate, a reviewer's approval and retries. A reviewer must be allowed to work in every domain whose rules applied. So if domains are reserved, somebody has to be a reviewer for all of them: a question under `default`, or without matching evidence, concerns them all. `app.admin` warns if there is nobody. Callers see which domains were added, except the names and thresholds of domains that are reserved for others. An answer is not replayed if the rules have changed since.
+
+### Gate
 
 | Outcome | When |
 | --- | --- |
@@ -57,6 +83,12 @@ Policies are [YAML files](../backend/app/governance/policies), one per domain. T
 | `warned` | Any other failed check. The answer is released with a warning. |
 
 The first matching row applies. The bundled underwriting, healthcare and anti-money-laundering policies require a person at high risk. The model does not choose the outcome. If the optional LLM judge is on, two scores come from a model and can influence it. An unusable verdict falls back to the heuristic scores, and the reason is recorded.
+
+## Evidence
+
+Each publication is a new revision. A new document must state its domain and classification. A revision keeps the domain, classification and groups that it does not mention, also after a withdrawal. It can narrow access. It is refused if it would widen it, and there is no command to declassify a document. An administrator can still publish the same text as another document, which then states its own classification in the ledger.
+
+The rules are settled inside the transaction that publishes, after checking again that the administrator still has the right. Past answers follow both the rules of the revision they cite and the current rules of the document.
 
 ## Providers
 
@@ -75,7 +107,7 @@ The circuit breaker counts failures per provider and model. After five in a row 
 
 A cached answer is reused only for an identical request by someone with identical access, under the same policy, evidence and configuration versions, within an hour. Before use it is compared with its source decision in the ledger. A hit is a new decision with its own event.
 
-An idempotency key covers client retries. The first request claims the key for a limited time and completes it in the same transaction as the decision. If its worker dies, the claim runs out and a retry takes over.
+An idempotency key covers client retries. It returns the earlier decision, unless the access, rules or evidence behind it changed (409) or its text was erased (410). None of these asks a model again. The first request claims the key for a limited time and completes it in the same transaction as the decision. If its worker dies, the claim runs out and a retry takes over.
 
 A worker that is only slow may still be running at that point. Every claim therefore has a random owner, which is checked inside the transaction that records the decision. A worker that lost its claim records no decision and releases nothing. Its work appears in the ledger as `release_blocked`. It also cannot complete or free the claim of its successor.
 
@@ -93,7 +125,9 @@ Each tenant has a chain. An event's hash covers its whole envelope: tenant, sequ
 
 Appends take a lock per tenant, so tenants do not wait for each other. Unique constraints refuse a fork even without the lock. If an event cannot be written, nothing is released.
 
-Raw text is separate so that an operator can erase it. The digests stay and the chain remains valid.
+Raw text is separate so that an operator can erase it. The digests stay and the chain remains valid. Erased text is not returned by the cache or a retry, and nothing can be approved or corrected afterward, because the citations are gone as well. The explanation that an LLM judge may give is discarded, because it can quote the answer.
+
+A reviewer's note can be read by reviewers and auditors whose clearance covers the decision's evidence, and not by the person who asked. Reading it is an event, like opening the answer, because a note can repeat what was withheld.
 
 `GET /ledger/verify` recomputes the chain and compares every column and text with it. It finds edits. It cannot find a chain that was rebuilt from scratch, because the hashes are not secret.
 

@@ -14,7 +14,9 @@ async function forward(
   context: { params: Promise<{ path: string[] }> },
 ) {
   const params = await context.params;
-  if (!AREAS.has(params.path[0])) return problem(404, "not_found", "No such API.");
+  // Next.js already resolves dots. If it ever did not, `fetch` would, after this check.
+  const climbs = params.path.some((part) => /^\.{1,2}$/.test(part));
+  if (climbs || !AREAS.has(params.path[0])) return problem(404, "not_found", "No such API.");
   if (request.method !== "GET" && crossSite(request)) {
     return problem(403, "cross_site", "Requests must come from the dashboard itself.");
   }

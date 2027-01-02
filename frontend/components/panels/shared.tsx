@@ -1,7 +1,8 @@
 "use client";
 
 import { ReactNode, useCallback, useEffect, useState } from "react";
-import { Citation } from "@/lib/api";
+import { Citation, ReviewNote } from "@/lib/api";
+import { Button } from "@/components/ui/button";
 
 const STATUS_STYLES: Record<string, string> = {
   allowed: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
@@ -87,6 +88,24 @@ export function Citations({ items }: { items: Citation[] }) {
         </div>
       ))}
     </div>
+  );
+}
+
+/** Fetched only on request, because every reading is recorded. */
+export function Note({ api, onError, id }: PanelProps & { id: string }) {
+  const [note, setNote] = useState<ReviewNote | null>(null);
+  if (!note) {
+    return (
+      <Button variant="outline" size="sm" onClick={() => api.note(id).then(setNote).catch(onError)}>
+        Show reviewer&apos;s note
+      </Button>
+    );
+  }
+  return (
+    <p className="whitespace-pre-wrap text-xs text-slate-300">
+      <span className="text-slate-500">Note: </span>
+      {note.note ?? (note.erased ? "erased" : "none was written")}
+    </p>
   );
 }
 

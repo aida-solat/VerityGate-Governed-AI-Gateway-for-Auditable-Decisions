@@ -110,6 +110,17 @@ jobs:
       - run: python3 scripts/fetch_models.py
       - run: docker compose up -d --build --wait --wait-timeout 180
       - run: python3 scripts/smoke.py http://127.0.0.1:3010
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - name: Browser tests
+        working-directory: e2e
+        env:
+          E2E_URL: http://127.0.0.1:3010
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps --only-shell chromium
+          pnpm test
       - run: python3 scripts/telemetry_check.py --image veritygate-backend:local
       - if: failure()
         run: docker compose logs --tail 100

@@ -21,6 +21,10 @@ class DomainPolicy(BaseModel):
 
     domain: Phrase = "default"
     description: str = ""
+    # For questions that belong to no particular workflow. Such a domain may
+    # search every domain's evidence, so it is never governed by less than all
+    # of the tenant's policies together. See governance/policy.py.
+    general_purpose: bool = False
     min_faithfulness: Score = 0.6
     min_citation_coverage: Score = 0.5
     min_policy_score: Score = 0.7
@@ -29,6 +33,10 @@ class DomainPolicy(BaseModel):
     banned_claims: list[Phrase] = Field(default_factory=list)
     # Requests in this domain are treated as at least this risky.
     min_risk_level: RiskLevel = RiskLevel.low
+    # Wording of a request for a decision rather than for information. It raises
+    # the request to high risk. Like banned claims this is phrase matching, so
+    # it can only add protection: its absence proves nothing.
+    decision_phrases: list[Phrase] = Field(default_factory=list)
     # At these risk levels a person decides, even if every check passes.
     require_human_review: list[RiskLevel] = Field(default_factory=list)
     # Live providers allowed to receive this domain's prompts. None = any
