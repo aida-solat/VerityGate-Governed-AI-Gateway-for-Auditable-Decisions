@@ -74,8 +74,11 @@ def test_signing_follows_the_chain_and_leaves_a_visible_tail(ledger_db, signer):
     state = check(ledger_db, signer)
     assert (state["anchored_through"], state["unanchored_tail"]) == (3, 1)
     vg.sign(signer, ACME, export(ledger_db))
-    assert check(ledger_db, signer) == {**state, "checkpoints": 2, "anchored_through": 4,
-                                        "unanchored_tail": 0}
+    # The age is in whole seconds, so it may differ between the two calls.
+    after = check(ledger_db, signer)
+    assert 0 <= after["age_seconds"] < 60
+    assert after == {**state, "checkpoints": 2, "anchored_through": 4, "unanchored_tail": 0,
+                     "age_seconds": after["age_seconds"]}
 
 
 def test_a_rebuilt_chain_fools_the_database_but_not_the_checkpoint(ledger_db, signer):

@@ -24,7 +24,7 @@ from .core.hashing import stable_hash
 from .evaluation import judge as llm_judge
 from .evaluation import pipeline as evaluation
 from .governance import checkpoints, ledger
-from .governance.policy import PolicyRegistry, combine
+from .governance.policy import PolicyRegistry, Rules
 from .governance.risk import decide_gate
 from .idempotency import Claim, IdempotencyConflict
 from .limits.admission import Admission, Overloaded
@@ -83,7 +83,7 @@ class CompletionFailed(Exception):
 @dataclass(frozen=True)
 class Controls:
     """The rules one request is held to."""
-    policy: DomainPolicy          # the declared domain's, made stricter by the others
+    rules: Rules                  # the declared domain's, made stricter by the others
     others: tuple[str, ...]       # domains whose rules were added
     basis: str                    # why: see Gateway.other_domains
     risk: RiskLevel               # effective
@@ -213,13 +213,6 @@ class Gateway:
         return policy is not None and bool(
             evaluation.decision_phrases_in(prompt, policy.decision_phrases))
 
-    def combined_policy(self, domain: str, others: list[str]) -> DomainPolicy | None:
-        """None if one of them has no policy any more."""
-        policies = [self.policies.find(d) for d in (domain, *others)]
-        if None in policies:
-            return None
-        return combine(policies[0], policies[1:])  # type: ignore[arg-type]
-
     def controls(self, req: CompletionRequest, principal: Principal, domain: str,
                  others: list[str], basis: str) -> Controls:
         """Raises PolicyConflict or ProviderSelectionError if nothing satisfies
@@ -231,9 +224,10 @@ class Gateway:
         if worded - set(others):
             others = sorted(worded | set(others))
             basis = "wording" if basis == "declared" else basis
-        policy = self.combined_policy(domain, others)
-        if policy is None:
+        rules = self.policies.rules(domain, tuple(others))
+        if rules is None:
             raise AccessDenied("domain_not_authorized")
+        policy = rules.policy
         # The caller's risk level is a claim. It can be raised, never lowered.
         floors = {"policy": policy.min_risk_level,
                   "tenant": highest_risk(*(principal.tenant.domains[d].min_risk
@@ -244,7 +238,7 @@ class Gateway:
         raised_by = tuple(name for name, level in floors.items()
                           if level == risk != req.risk_level)
         approved = self.approved_providers(principal, policy)
-        return Controls(policy, tuple(others), basis, risk, raised_by, approved,
+        return Controls(rules, tuple(others), basis, risk, raised_by, approved,
                         self.router.plan(risk, req.provider, approved))
 
     @staticmethod
@@ -320,7 +314,7 @@ class Gateway:
             "metadata": req.metadata,
             "plan": [[p.profile.name, p.model] for p in controls.plan],
             # Of every domain, since each of them may turn out to apply.
-            "policy_versions": {d: self.policies.find(d).version  # type: ignore[union-attr]
+            "policy_versions": {d: self.policies.rules(d).version  # type: ignore[union-attr]
                                 for d in self.governed_domains(principal)},
             "corpus_version": corpus_version,
             "config_version": config_version,
@@ -343,8 +337,8 @@ class Gateway:
         def note(applied: Controls) -> None:
             """What is recorded about the rules, also if the request fails."""
             provenance["policy"] = {
-                "version": applied.policy.version,
-                "rules": applied.policy.model_dump(mode="json", exclude={"version"}),
+                "version": applied.rules.version,
+                "rules": applied.rules.recorded,
                 "combined_with": list(applied.others),
                 "basis": applied.basis,
             }
@@ -373,7 +367,7 @@ class Gateway:
                                          *self.other_domains(principal, domain, matched))
                 note(controls)
                 degraded = provenance["retrieval"]["degraded"]
-                if degraded and not controls.policy.allow_degraded_retrieval:
+                if degraded and not controls.rules.policy.allow_degraded_retrieval:
                     # Allowed by the declared domain, but not by all that apply.
                     raise RetrievalUnavailable(degraded[0])
                 response, raw_output, provenance["provider"] = await self._generate(
@@ -481,7 +475,7 @@ class Gateway:
                           db: Session) -> CompletionResponse | None:
         if not self.settings.cache_enabled:
             return None
-        semantic = (controls.policy.semantic_cache and controls.risk == RiskLevel.low
+        semantic = (controls.rules.policy.semantic_cache and controls.risk == RiskLevel.low
                     and self.settings.deployment_profile == "demo"
                     # Only a search would show that a similar question concerns
                     # another domain, so there must not be one.
@@ -525,7 +519,7 @@ class Gateway:
         question, and how the search went."""
         if not req.use_rag:
             return "", [], [], {"method": "off", "degraded": []}
-        policy = controls.policy
+        policy = controls.rules.policy
         with stage("retrieval"):
             found = await run_in_threadpool(
                 self._search, db, principal, req.prompt,
@@ -540,7 +534,7 @@ class Gateway:
         self, req: CompletionRequest, domain: str, controls: Controls, context: str,
         citations: list[Citation], deadline: float, stage: Stages,
     ) -> tuple[CompletionResponse, str, dict[str, Any]]:
-        policy, risk, plan = controls.policy, controls.risk, controls.plan
+        policy, risk, plan = controls.rules.policy, controls.risk, controls.plan
         with stage("generation"):
             result, provider, attempts = await self.runner.run(
                 plan, req.prompt, context, deadline)
@@ -632,8 +626,8 @@ class Gateway:
             raise ledger.DecisionNotFound(decision_id)
         if content.output is None:
             raise ledger.ContentErased(decision_id)
-        policy = self.policy_of(principal, entry)
-        if policy is None or policy.version != entry.provenance["policy"]["version"]:
+        rules = self.rules_of(principal, entry)
+        if rules is None or rules.version != entry.provenance["policy"]["version"]:
             raise IdempotencyConflict("policy_changed")
         citations = ledger.stored_citations(content)
         if citations and not self.store.still_citable(db, principal.scope, citations):
@@ -671,8 +665,8 @@ class Gateway:
         shown = [d for d in scores.combined_with if d in principal.domains]
         if len(shown) == len(scores.combined_with):
             return scores
-        known = self.combined_policy(domain, shown)
-        phrases = {f"banned_claim:'{p}'" for p in known.banned_claims} if known else set()
+        known = self.policies.rules(domain, tuple(shown))
+        phrases = {f"banned_claim:'{p}'" for p in known.policy.banned_claims} if known else set()
 
         def shorten(check: str) -> str:
             if check.startswith("banned_claim:") and check not in phrases:
@@ -703,7 +697,7 @@ class Gateway:
     # After the decision
     # ----------------------------------------------------------------------
 
-    def policy_of(self, principal: Principal, entry: LedgerEntry) -> DomainPolicy | None:
+    def rules_of(self, principal: Principal, entry: LedgerEntry) -> Rules | None:
         """Today's version of the rules a recorded decision was held to. None if
         the tenant no longer has one of the domains."""
         others = entry.provenance["policy"].get("combined_with")
@@ -711,19 +705,19 @@ class Gateway:
             others, _ = self.other_domains(principal, entry.domain, [entry.domain])
         if not {entry.domain, *others} <= set(principal.tenant.domains):
             return None
-        return self.combined_policy(entry.domain, others)
+        return self.policies.rules(entry.domain, tuple(others))
 
     def approval_problem(self, principal: Principal, db: Session, entry: LedgerEntry,
                          text: str | None, citations: list[Citation]) -> str | None:
         """What still forbids releasing a withheld answer. A reviewer can
         overrule scores. They cannot overrule a banned phrase, a domain the
         tenant lost, or evidence that is no longer valid."""
-        policy = self.policy_of(principal, entry)
-        if policy is None or not ledger.applied_domains(entry) <= set(principal.domains):
+        rules = self.rules_of(principal, entry)
+        if rules is None or not ledger.applied_domains(entry) <= set(principal.domains):
             return "domain_not_authorized"
         if text is None:
             return "content_redacted"
-        if evaluation.policy_score(text, policy.banned_claims)[1]:
+        if evaluation.policy_score(text, rules.policy.banned_claims)[1]:
             return "banned_by_current_policy"
         if citations and not self.store.still_citable(db, principal.scope, citations):
             return "evidence_changed"

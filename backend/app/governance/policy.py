@@ -16,6 +16,7 @@ never a release.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -82,9 +83,33 @@ def _default_policy(settings: Settings) -> DomainPolicy:
     )
 
 
+@dataclass(frozen=True)
+class Rules:
+    """A policy or combination with its digest and recorded form, which every
+    request needs and which are slow to compute."""
+    policy: DomainPolicy
+    version: str
+    recorded: dict
+
+
 class PolicyRegistry:
+    """Policies do not change while the process runs."""
+
     def __init__(self, policies: dict[str, DomainPolicy]) -> None:
         self._policies = policies
+        self._rules: dict[tuple[str, ...], Rules] = {}
+
+    def rules(self, domain: str, others: tuple[str, ...] = ()) -> Rules | None:
+        """Of these domains together. None if one of them has no policy."""
+        key = (domain, *others)
+        if key not in self._rules:
+            policies = [p for p in map(self._policies.get, key) if p is not None]
+            if len(policies) < len(key):
+                return None
+            policy = combine(policies[0], policies[1:])
+            self._rules[key] = Rules(policy, policy.version,
+                                     policy.model_dump(mode="json", exclude={"version"}))
+        return self._rules[key]
 
     def find(self, domain: str) -> DomainPolicy | None:
         """The policy written for this domain. There is no fallback: a caller
