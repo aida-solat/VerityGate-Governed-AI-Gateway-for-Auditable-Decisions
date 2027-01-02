@@ -372,6 +372,12 @@ def test_similar_questions_do_not_share_answers_across_rules(ledger_db, make_gat
     assert similar.cached and similar.cache.match == "semantic"
     r, _ = complete(gateway, ledger_db, domain="logistics", prompt=question + " Decline this.")
     assert not r.cached and r.status.value == "needs_review"
+    # Underwriting does not allow it, and these questions concern underwriting too.
+    question = f"{GROUNDED} {GROUNDED} {GROUNDED}"
+    first, _ = complete(gateway, ledger_db, domain="logistics", prompt=question)
+    assert first.status.value == "allowed" and first.evaluation.combined_with == ["underwriting"]
+    assert not complete(gateway, ledger_db, domain="logistics",
+                        prompt=question + " Please?")[0].cached
 
 
 def test_a_tenant_minimum_follows_the_evidence(ledger_db, make_gateway):

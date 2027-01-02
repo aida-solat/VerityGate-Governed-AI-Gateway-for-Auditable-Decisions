@@ -328,9 +328,12 @@ def test_operators_can_find_documents_that_were_widened_before(pg, store, monkey
     assert admin.main(["widened", ACME]) == 0
     with monkeypatch.context() as m:
         m.setattr(postgres, "settle_access", lambda document, _: document)
-        publish(pg, store, "z", full_document("Zephyr, corrected.", groups=[]))
+        for n, change in enumerate([{"classification": Classification.internal}, {"groups": []},
+                                    {"groups": ["board", "all"]}, {"domain": "logistics"}]):
+            publish(pg, store, f"z{n}", full_document("Zephyr.", **protected))
+            publish(pg, store, f"z{n}", full_document("Zephyr 2.", **{**protected, **change}))
     capsys.readouterr()
     assert admin.main(["widened", ACME]) == 1
-    found, = json.loads(capsys.readouterr().out)
-    assert (found["doc_id"], found["before"]["classification"], found["after"]["classification"],
-            found["after"]["revision"]) == ("z", 2, 1, 2)
+    found = json.loads(capsys.readouterr().out)
+    assert [(f["doc_id"], f["after"]["revision"]) for f in found] == [
+        (f"z{n}", 2) for n in range(4)]
