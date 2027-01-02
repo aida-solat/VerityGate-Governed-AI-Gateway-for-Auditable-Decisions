@@ -35,6 +35,11 @@ def _conflict(exc: ledger.ReviewConflict) -> HTTPException:
         "error": exc.reason, "message": MESSAGES.get(exc.reason, exc.reason)})
 
 
+def _mine(ctx: RequestContext, entries: list[LedgerEntry]) -> list[LedgerEntry]:
+    """Those whose every applied domain the caller may work in."""
+    return [e for e in entries if ledger.applied_domains(e) <= set(ctx.principal.domains)]
+
+
 def _not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="decision not found")
 
@@ -46,8 +51,7 @@ def review_queue(ctx: RequestContext = Depends(authorize(Permission.review))) ->
         QueueItem(**e.model_dump(include=set(QueueItem.model_fields)),
                   failed_checks=e.provenance["evaluation"]["failed_checks"],
                   human_review_required=e.provenance["evaluation"]["human_review_required"])
-        for e in ledger.list_entries(ctx.db, status=GateStatus.needs_review.value,
-                                     domains=ctx.principal.domains)
+        for e in _mine(ctx, ledger.list_entries(ctx.db, status=GateStatus.needs_review.value))
     ]
 
 
@@ -55,7 +59,7 @@ def review_queue(ctx: RequestContext = Depends(authorize(Permission.review))) ->
 def decided(ctx: RequestContext = Depends(authorize(Permission.review))) -> list[DecidedItem]:
     """Reviewed decisions, newest first. Without any text."""
     return [DecidedItem(**e.model_dump(include=set(DecidedItem.model_fields)))
-            for e in ledger.list_entries(ctx.db, reviewed=True, domains=ctx.principal.domains)]
+            for e in _mine(ctx, ledger.list_entries(ctx.db, reviewed=True))]
 
 
 @router.post("/{decision_id}/note", response_model=ReviewNote)

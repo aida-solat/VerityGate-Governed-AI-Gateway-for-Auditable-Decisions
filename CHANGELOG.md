@@ -66,7 +66,11 @@ Defects of earlier 1.3 builds, which were never released:
 - A retry after the decision's text was erased ended in a bare 500. It is now 410, and the cache no
   longer serves erased text.
 - A retry returned an answer that a reviewer had rejected after its release.
-- A review written after an erasure was reported as tampering.
+- A review written after an erasure was reported as tampering, and a correction could be released
+  without checking the erased citations.
+- The explanation of an LLM judge was kept in the response and the ledger, where it could repeat
+  withheld text and could not be erased.
+- In the offline demo, a change to evidence stayed in effect although its ledger event had failed.
 - Publishing, withdrawing and member changes did not check again whether the administrator still had
   the right when they took effect.
 - Withdrawing evidence in the dashboard had no confirmation.

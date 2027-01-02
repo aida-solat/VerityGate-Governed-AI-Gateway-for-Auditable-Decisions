@@ -26,7 +26,7 @@ Admins manage members with `PUT /members/{subject}`. Set `"active": false` to re
 
 `PUT /evidence/{doc_id}` publishes a new revision at once, or not at all. `DELETE` withdraws it from search and from cached answers. The old text stays in the database so that earlier citations can be checked. There is no command yet that erases it.
 
-A revision keeps the domain, classification and groups it does not mention, and cannot widen them. If a document was classified too strictly, withdraw it and publish the text under a new ID.
+A revision keeps the domain, classification and groups it does not mention, and cannot widen them. `python -m app.admin widened <tenant>` lists documents that were widened by earlier builds. If a document was classified too strictly, withdraw it and publish the text under a new ID.
 
 ## Policies and settings
 

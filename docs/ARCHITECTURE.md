@@ -57,6 +57,7 @@ A request names a domain and a risk level. Both are claims. The server decides w
 | --- | --- |
 | A workflow domain, and its evidence matches the question best | That domain |
 | A workflow domain, but evidence of another domain matches at least as well | Both |
+| A question that asks for a decision in the words of another domain, such as "should we approve" for underwriting | Both |
 | Nothing matches, or the search is off, so that nothing shows what it is about | Every domain of the tenant |
 | The general-purpose domain `default`, or no domain if that is the tenant's default | Every domain of the tenant. It searches all of their evidence, so it is never the weaker choice. |
 | A domain the tenant lacks, or the member may not use | Refused |
@@ -65,11 +66,11 @@ A request names a domain and a risk level. Both are claims. The server decides w
 | --- | --- |
 | Requested | The caller's own statement. `low` and `medium` are for information, `high` is for a decision about a case. |
 | Raised by policy or tenant | The highest minimum of all domains that apply. Set `min_risk: high` where every request is a decision. |
-| Raised by wording | Phrases such as "should we approve" make it `high`. |
+| Raised by wording | Phrases such as "should we approve" make it `high`, whichever domain is named. |
 
-Matching compares the closest passage of each domain that the caller may see. Together with the phrases it is a safety net and not a classifier. It can only add rules, so an error costs a review. On the synthetic [evaluation](RETRIEVAL.md#does-the-server-notice-the-wrong-domain) it missed 2 of 87 wrongly declared domains. Someone who words a question for one domain and means another can avoid it. The dependable controls are on the server: give each person or service account only the domains of its workflow, with `groups`, and set their minimum risk.
+Matching compares the closest passage of each domain that the caller may see. Together with the phrases it is a safety net and not a classifier. It can only add rules, so an error costs a review. On the synthetic [evaluation](RETRIEVAL.md#does-the-server-notice-the-wrong-domain) it missed 2 of 87 wrongly declared domains. Someone who words a question for one domain and means another can avoid it. It also sees only evidence that the caller may see, so a domain that is reserved for others is recognized by its wording alone. The dependable controls are on the server: give each person or service account only the domains of its workflow, with `groups`, and set their minimum risk.
 
-The same combination is used for the cache key, a second provider, the gate, a reviewer's approval and retries. An answer is not replayed if the rules have changed since.
+The same combination is used for the cache key, a second provider, the gate, a reviewer's approval and retries. A reviewer must be allowed to work in every domain whose rules applied. Callers see which domains were added, except the names and thresholds of domains that are reserved for others. An answer is not replayed if the rules have changed since.
 
 ### Gate
 
@@ -124,7 +125,7 @@ Each tenant has a chain. An event's hash covers its whole envelope: tenant, sequ
 
 Appends take a lock per tenant, so tenants do not wait for each other. Unique constraints refuse a fork even without the lock. If an event cannot be written, nothing is released.
 
-Raw text is separate so that an operator can erase it. The digests stay and the chain remains valid. Erased text is not returned by the cache or a retry.
+Raw text is separate so that an operator can erase it. The digests stay and the chain remains valid. Erased text is not returned by the cache or a retry, and nothing can be approved or corrected afterward, because the citations are gone as well. The explanation that an LLM judge may give is discarded, because it can quote the answer.
 
 A reviewer's note can be read by reviewers and auditors whose clearance covers the decision's evidence, and not by the person who asked. Reading it is an event, like opening the answer, because a note can repeat what was withheld.
 

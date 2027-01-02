@@ -20,4 +20,5 @@ class EvaluationResult(BaseModel):
     judge: str = "heuristic"         # "heuristic" | "llm:<provider>"
     # Why an enabled LLM judge was not used. None when no fallback happened.
     judge_fallback_reason: Optional[str] = None
-    rationale: Optional[str] = None  # judge explanation, when available
+    # The judge's explanation. Never released or recorded: it can quote the answer.
+    rationale: Optional[str] = None

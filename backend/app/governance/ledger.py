@@ -242,15 +242,22 @@ def _reviewable(db: Session, principal: Principal, decision_id: str) -> TenantDe
     return row
 
 
+def applied_domains(entry: LedgerEntry) -> set[str]:
+    """Every domain whose rules the decision was held to."""
+    return {entry.domain, *entry.provenance.get("policy", {}).get("combined_with", [])}
+
+
 def _someone_elses(db: Session, principal: Principal, decision_id: str) -> TenantDecision:
-    """A decision in a domain this member may work in, requested by another."""
+    """A decision of another person, in domains this member may work in. Not
+    only the one that was named: the review may be required by another."""
     row = _get(db, TenantDecision, decision_id)
     if row is None:
         raise DecisionNotFound(decision_id)
     if (row.requester_issuer, row.requester_subject) == (
             principal.identity.issuer, principal.identity.subject):
         raise ReviewConflict("own_request")
-    if row.domain not in principal.domains:
+    entry = _to_entry(row, _decision_event(db, decision_id))
+    if not applied_domains(entry) <= set(principal.domains):
         raise ReviewConflict("domain_not_authorized")
     return row
 
@@ -323,6 +330,9 @@ def record_review(db: Session, principal: Principal, decision_id: str, req: Revi
             raise ReviewConflict("content_not_opened")
         content = _get(db, DecisionContent, decision_id)
         if req.decision != ReviewDecision.reject:
+            if content.output is None:
+                # Its citations are gone too, so nothing could be checked.
+                raise ReviewConflict("content_redacted")
             reason = approval_check(db, row, content)
             if reason:
                 raise ReviewConflict(reason)
@@ -392,8 +402,7 @@ def get_entry(db: Session, decision_id: str) -> LedgerEntry | None:
 
 
 def list_entries(db: Session, *, limit: int = 100, status: str | None = None,
-                 requester: Identity | None = None, reviewed: bool = False,
-                 domains: tuple[str, ...] | None = None) -> list[LedgerEntry]:
+                 requester: Identity | None = None, reviewed: bool = False) -> list[LedgerEntry]:
     stmt = (select(TenantDecision, TenantEvent)
             .join(TenantEvent, (TenantEvent.tenant_id == TenantDecision.tenant_id)
                   & (TenantEvent.seq == TenantDecision.seq))
@@ -403,8 +412,6 @@ def list_entries(db: Session, *, limit: int = 100, status: str | None = None,
         stmt = stmt.where(TenantDecision.status == status)
     if reviewed:
         stmt = stmt.where(TenantDecision.review_action.is_not(None))
-    if domains is not None:
-        stmt = stmt.where(TenantDecision.domain.in_(domains))
     if requester:
         stmt = stmt.where(TenantDecision.requester_issuer == requester.issuer,
                           TenantDecision.requester_subject == requester.subject)

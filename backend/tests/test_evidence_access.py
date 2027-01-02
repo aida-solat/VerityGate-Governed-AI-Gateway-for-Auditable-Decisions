@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from app import demo_data
+from app.db import ledger_write
 from app.demo_data import ACME
 from app.rag.base import DocumentInput, EvidenceRejected, ProtectionReduced, settle_access
 from app.rag.store import ReferenceStore
@@ -285,3 +286,51 @@ def test_seeding_again_leaves_changed_documents_alone(ledger_db):
         demo_data.seed(db, evidence, ISSUER)
     assert evidence.documents(None, ACME) == before
 
+
+@pytest.mark.parametrize("change", ["publish", "revise", "withdraw"])
+def test_an_unrecorded_change_does_not_stay_in_memory(ledger_db, change):
+    evidence = ReferenceStore()
+    evidence.publish(None, ACME, "z", evidence.prepare(full_document("Old.")))
+    before = evidence.documents(None, ACME)
+
+    def apply(db):
+        if change == "withdraw":
+            return evidence.revoke(db, ACME, "z")
+        return evidence.publish(db, ACME, "z" if change == "revise" else "new",
+                                evidence.prepare(full_document("New.")))
+
+    with ledger_db.session() as db:
+        with pytest.raises(RuntimeError), ledger_write(db):
+            apply(db)
+            raise RuntimeError("the event cannot be written")
+        assert evidence.documents(None, ACME) == before
+        with ledger_write(db):
+            apply(db)
+        after = evidence.documents(None, ACME)
+        assert after != before
+        with pytest.raises(RuntimeError), ledger_write(db):
+            raise RuntimeError("something else fails later")
+        assert evidence.documents(None, ACME) == after
+
+
+def test_operators_can_find_documents_that_were_widened_before(pg, store, monkeypatch, capsys):  # noqa: F811
+    """Earlier builds reset the access of a revision. An upgrade cannot know
+    which of those were intended, so it lists them."""
+    from app import admin
+    from app.config import get_settings
+    from app.rag import postgres
+    protected = dict(classification=Classification.restricted, groups=["board"])
+    publish(pg, store, "fine", full_document("One.", groups=["a", "b"]))
+    publish(pg, store, "fine", full_document("Two.", groups=["a"]))
+    publish(pg, store, "z", full_document("Zephyr.", **protected))
+    settings = get_settings().model_copy(update={"database_url": pg.owner_url})
+    monkeypatch.setattr(admin, "get_settings", lambda: settings)
+    assert admin.main(["widened", ACME]) == 0
+    with monkeypatch.context() as m:
+        m.setattr(postgres, "settle_access", lambda document, _: document)
+        publish(pg, store, "z", full_document("Zephyr, corrected.", groups=[]))
+    capsys.readouterr()
+    assert admin.main(["widened", ACME]) == 1
+    found, = json.loads(capsys.readouterr().out)
+    assert (found["doc_id"], found["before"]["classification"], found["after"]["classification"],
+            found["after"]["revision"]) == ("z", 2, 1, 2)

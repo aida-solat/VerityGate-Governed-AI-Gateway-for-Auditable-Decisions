@@ -43,9 +43,9 @@ A [test](../backend/tests/test_auth.py) compares this list with what each route 
 ```
 
 - `domain` must be one the caller may work in. Without it, the tenant's default domain is used.
-- `domain` and `risk_level` are claims. The server can add the rules of other domains and raise the risk. The response shows them in `evaluation.combined_with`, `requested_risk` and `risk_level`. [Whose rules apply](ARCHITECTURE.md#whose-rules-apply) explains when.
+- `domain` and `risk_level` are claims. The server can add the rules of other domains and raise the risk. The response shows them in `evaluation.combined_with`, `requested_risk` and `risk_level`. A domain that is reserved for others appears as `another domain`. [Whose rules apply](ARCHITECTURE.md#whose-rules-apply) explains when.
 - `provider` forces one provider. It is never replaced by another.
-- Send an `Idempotency-Key` header (8 to 200 characters) when retrying. The same key and request return the same decision for 24 hours, with `Idempotency-Replayed: true`, or say why it can no longer be shown.
+- Send an `Idempotency-Key` header (8 to 200 characters) when retrying. The same key and request return the same decision for 24 hours, with `Idempotency-Replayed: true`, or say why it can no longer be shown. If a reviewer has corrected or rejected a released answer since, the retry returns that result.
 
 The response has the answer or a withholding message, `citations` with document revision and how each was found, `evaluation`, `usage` with costs, `timings`, and a `receipt` of `seq` and `event_hash`. Keep the receipt outside the system to check later that the event still exists: `GET /ledger/verify?seq=...&event_hash=...`.
 
@@ -72,7 +72,7 @@ Errors have the form `{"detail": {"error": "...", "message": "..."}}`. Input val
 | 403, 409 | `authorization_changed`, `evidence_changed`, `content_erased` | It changed during the request. Nothing was released or published. |
 | 404 | | Not found in your tenant |
 | 409, 403 | `above_your_clearance` | The answer uses evidence you may not read |
-| 409 | `content_not_opened`, `own_request`, `not_awaiting_review`, `banned_by_current_policy` | The review is not possible |
+| 409 | `content_not_opened`, `own_request`, `not_awaiting_review`, `banned_by_current_policy`, `content_redacted`, `domain_not_authorized` | The review is not possible |
 | 409 | `not_reviewed` | There is no note yet |
 | 409 | `protection_reduced` | The revision would widen access. `fields` says how. Nothing was published. |
 | 409 | `idempotency_key_reused`, `idempotency_in_progress` | See above |

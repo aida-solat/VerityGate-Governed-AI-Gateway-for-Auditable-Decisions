@@ -92,6 +92,18 @@ def test_asking_for_a_decision_is_high_risk(ask, as_user, prompt, domain):
     assert entry["provenance"]["risk_raised_by"] == ["asks_for_a_decision"]
 
 
+@pytest.mark.parametrize("prompt", [
+    f"{COLD_CHAIN} Should we approve applicant 4711?", f"{COLD_CHAIN} Also, decline this."])
+def test_padding_with_another_topic_does_not_hide_a_decision(ask, as_user, prompt):
+    """The evidence of the named domain matches best. The wording still tells."""
+    for risk in ("low", "high"):
+        r = ask(prompt, domain="logistics", risk_level=risk)
+        assert (r["risk_level"], r["status"]) == ("high", "needs_review")
+        assert "underwriting" in r["evaluation"]["combined_with"]
+    entry = as_user("ana").get(f"/ledger/{r['decision_id']}").json()["provenance"]["policy"]
+    assert entry["basis"] == "wording"
+
+
 def test_retries_and_repeats_do_not_get_around_it(ask):
     first = ask(risk_level="high", domain="default", key="general-key-1")
     replay = ask(risk_level="high", domain="default", key="general-key-1")
@@ -301,6 +313,67 @@ def test_a_domain_can_be_reserved_for_a_group(ledger_db, make_gateway):
     assert not [c for c in r.citations if c.doc_id.startswith("policy-")]
 
 
+def test_reviewers_need_every_domain_whose_rules_applied(ledger_db, make_gateway):
+    """Underwriting asks for a person. That person must be one of its own."""
+    gateway = make_gateway(ScriptedProvider("openai", ANSWER), cache_enabled=False)
+    held, _ = complete(gateway, ledger_db, domain="logistics", risk_level="high")
+    assert held.evaluation.combined_with == ["underwriting"]
+    ravi = ledger_db.principal("ravi")
+    with ledger_db.session(subject="ravi") as db:
+        ledger.open_for_review(db, ravi, held.decision_id, lambda *_: True)
+        entry = ledger.get_entry(db, held.decision_id)
+        assert gateway.approval_problem(ravi, db, entry, "Refer to a person.", []) is None
+    configure_tenant(ledger_db, underwriting={"groups": ["someone-else"]})
+    ravi = ledger_db.principal("ravi")
+    with ledger_db.session(subject="ravi") as db:
+        entry = ledger.get_entry(db, held.decision_id)
+        assert gateway.approval_problem(ravi, db, entry, "x", []) == "domain_not_authorized"
+        for step in (lambda: ledger.open_for_review(db, ravi, held.decision_id, lambda *_: True),
+                     lambda: ledger.read_note(db, ravi, held.decision_id, lambda *_: True)):
+            with pytest.raises(ledger.ReviewConflict, match="domain_not_authorized"):
+                step()
+
+
+def test_a_reserved_domain_is_not_named_to_outsiders(ledger_db, make_gateway):
+    gateway = make_gateway(ScriptedProvider("openai", "Anything."), cache_enabled=False)
+    configure_tenant(ledger_db, underwriting={"groups": ["credit-risk"]})
+    olivia = ledger_db.principal()
+    full, _ = complete(gateway, ledger_db, domain="logistics", use_rag=False)
+    assert "underwriting" in full.evaluation.combined_with  # for the record
+    seen = gateway.for_caller(olivia, full)
+    with ledger_db.session() as db:
+        entry = ledger.get_entry(db, full.decision_id)
+    own = gateway.own_entry(olivia, entry)
+    for text in (seen.model_dump_json(), own.model_dump_json()):
+        assert "underwriting" not in text and "another domain" in text
+        assert "instant approval" not in text  # one of its banned phrases
+        assert "< 0.7" not in text             # one of its thresholds
+    assert gateway.for_caller(ledger_db.principal("ravi"), full) == full
+    assert "rules" in entry.provenance["policy"]  # auditors still see everything
+
+
+def test_own_requests_do_not_include_the_rules(ask, as_user):
+    made = ask(domain="default", risk_level="high")
+    mine = next(d for d in as_user("olivia").get("/decisions").json()
+                if d["decision_id"] == made["decision_id"])
+    assert "rules" not in mine["provenance"]["policy"]
+    assert mine["provenance"]["evaluation"] == made["evaluation"]
+
+
+def test_similar_questions_do_not_share_answers_across_rules(ledger_db, make_gateway):
+    """Semantic matching is off everywhere. Where it is on, the words that are
+    different may be the ones that matter."""
+    shipping = EVIDENCE[ACME]["med-001"].text + " " + EVIDENCE[ACME]["med-002"].text
+    gateway = make_gateway(ScriptedProvider("openai", shipping))
+    with_policy(gateway, "logistics", semantic_cache=True)
+    question = f"{COLD_CHAIN} {COLD_CHAIN} {COLD_CHAIN}"
+    assert not complete(gateway, ledger_db, domain="logistics", prompt=question)[0].cached
+    similar, _ = complete(gateway, ledger_db, domain="logistics", prompt=question + " Please?")
+    assert similar.cached and similar.cache.match == "semantic"
+    r, _ = complete(gateway, ledger_db, domain="logistics", prompt=question + " Decline this.")
+    assert not r.cached and r.status.value == "needs_review"
+
+
 def test_a_tenant_minimum_follows_the_evidence(ledger_db, make_gateway):
     gateway = make_gateway(ScriptedProvider("openai", ANSWER), cache_enabled=False)
     configure_tenant(ledger_db, underwriting={"min_risk": "high"})
@@ -368,6 +441,21 @@ def test_degraded_search_needs_the_consent_of_the_domain_that_matches(pg, make_g
     with pytest.raises(CompletionFailed) as refused:
         ask_gateway(pg, gateway, "Blue widgets need a signed permit?", domain="logistics")
     assert (refused.value.error, refused.value.kind) == ("retrieval_unavailable", "reranker")
+
+
+def test_an_embedding_outage_needs_the_consent_of_every_domain(pg, make_gateway):  # noqa: F811
+    """Without embeddings nothing shows which domain a question concerns."""
+    from app.rag.postgres import PostgresStore, RetrievalOptions
+    from app.service import CompletionFailed
+    from tests.test_retrieval import Broken, FixtureEmbedder
+    publish(pg, PostgresStore(FixtureEmbedder(), None, RetrievalOptions()), "ice", document(
+        "Frozen goods travel at minus twenty degrees.", domain="logistics"))
+    provider = ScriptedProvider("openai", "An answer.")
+    gateway = make_gateway(provider, store=PostgresStore(Broken(), None, RetrievalOptions()))
+    with_policy(gateway, "logistics", allow_degraded_retrieval=True)
+    with pytest.raises(CompletionFailed) as refused:
+        ask_gateway(pg, gateway, "Do frozen goods travel?", domain="logistics")
+    assert (refused.value.kind, provider.calls) == ("embedding_model", [])
 
 
 @real_models

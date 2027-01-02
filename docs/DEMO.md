@@ -87,7 +87,7 @@ The last one uses the PostgreSQL of the Compose stack, in a database of its own.
 cd frontend && pnpm install && DEMO_LOGIN=true BACKEND_URL=http://127.0.0.1:8019 pnpm dev --hostname 127.0.0.1 -p 3019
 ```
 
-Open http://127.0.0.1:3019. This uses the in-memory keyword store. Stop any other dashboard started from the same directory first, because they share `.next`.
+Open http://127.0.0.1:3019. This uses the in-memory keyword store, so changes to evidence are lost when the API stops. Stop any other dashboard started from the same directory first, because they share `.next`.
 
 ## Questions
 

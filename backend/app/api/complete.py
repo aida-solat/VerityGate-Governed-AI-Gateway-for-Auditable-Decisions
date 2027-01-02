@@ -24,16 +24,18 @@ async def complete(
     result, replayed = await gateway.complete(req, ctx.principal, ctx.db, idempotency_key)
     if replayed:
         response.headers["Idempotency-Replayed"] = "true"
-    return result
+    return gateway.for_caller(ctx.principal, result)
 
 
 @router.get("/decisions", response_model=list[LedgerEntry])
 def my_decisions(
     limit: int = Query(50, ge=1, le=200),
     ctx: RequestContext = Depends(authorize(Permission.own_decisions)),
+    gateway: Gateway = Depends(get_gateway),
 ) -> list[LedgerEntry]:
     """The caller's own requests, without any text."""
-    return ledger.list_entries(ctx.db, limit=limit, requester=ctx.principal.identity)
+    return [gateway.own_entry(ctx.principal, e) for e in ledger.list_entries(
+        ctx.db, limit=limit, requester=ctx.principal.identity)]
 
 
 @router.get("/decisions/{decision_id}", response_model=DecisionOutcome)

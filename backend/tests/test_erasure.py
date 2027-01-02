@@ -128,3 +128,36 @@ def test_an_answer_rejected_after_its_release_is_not_replayed(as_user):
     again = olivia.post("/ai/complete", json=body, headers=headers).json()
     assert again["decision_id"] == made["decision_id"]
     assert again["status"] == "rejected" and made["output"] not in again["output"]
+
+
+def test_a_corrected_answer_replaces_the_one_that_was_replayed(as_user):
+    body = {"prompt": "What credit score is considered high risk for underwriting?",
+            "domain": "underwriting", "metadata": {"case": "late correction"}}
+    headers = {"Idempotency-Key": "http-late-correct"}
+    olivia, ravi = as_user("olivia"), as_user("ravi")
+    made = olivia.post("/ai/complete", json=body, headers=headers).json()
+    assert made["status"] == "warned"
+    path = f"/review/{made['decision_id']}"
+    ravi.post(f"{path}/open")
+    assert ravi.post(path, json={"decision": "override",
+                                 "corrected_output": "Ask a person."}).status_code == 200
+    again = olivia.post("/ai/complete", json=body, headers=headers).json()
+    assert (again["status"], again["output"]) == ("allowed", "Ask a person.")
+    assert again["output"] == olivia.get(f"/decisions/{made['decision_id']}").json()["output"]
+
+
+@pytest.mark.parametrize("decision", [
+    {"decision": "approve"}, {"decision": "override", "corrected_output": "Zebra text again."}])
+def test_nothing_is_released_for_an_erased_decision(as_user, decision):
+    """Its citations are erased as well, so nobody can check the evidence."""
+    olivia, ravi = as_user("olivia"), as_user("ravi")
+    held = olivia.post("/ai/complete", json={
+        "prompt": GROUNDED, "domain": "underwriting", "risk_level": "high"}).json()
+    path = f"/review/{held['decision_id']}"
+    ravi.post(f"{path}/open")
+    erase_in_app(held["decision_id"])
+    r = ravi.post(path, json=decision)
+    assert (r.status_code, r.json()["detail"]["error"]) == (409, "content_redacted")
+    assert ravi.post(path, json={"decision": "reject"}).status_code == 200
+    outcome = olivia.get(f"/decisions/{held['decision_id']}").json()
+    assert outcome["output"] is None and outcome["erased"]

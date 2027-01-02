@@ -191,6 +191,7 @@ class Gateway:
           general_purpose  the domain stands for no workflow: all others apply
           unresolved       nothing shows what the question is about: all apply
           evidence         it is (also) about another domain: that one applies
+          wording          it asks for a decision in the words of another domain
           declared         nothing contradicts the claim
 
         This is no classifier and may miss a question that is worded for one
@@ -207,6 +208,11 @@ class Gateway:
         found = [d for d in others if d in matched]
         return found, "evidence" if found else "declared"
 
+    def _asks_for_decision(self, prompt: str, domain: str) -> bool:
+        policy = self.policies.find(domain)
+        return policy is not None and bool(
+            evaluation.decision_phrases_in(prompt, policy.decision_phrases))
+
     def combined_policy(self, domain: str, others: list[str]) -> DomainPolicy | None:
         """None if one of them has no policy any more."""
         policies = [self.policies.find(d) for d in (domain, *others)]
@@ -218,6 +224,13 @@ class Gateway:
                  others: list[str], basis: str) -> Controls:
         """Raises PolicyConflict or ProviderSelectionError if nothing satisfies
         every policy that applies."""
+        # A domain's own words for a decision bring in its rules, also if the
+        # evidence of another domain matches better.
+        worded = {d for d in self.governed_domains(principal)
+                  if d != domain and self._asks_for_decision(req.prompt, d)}
+        if worded - set(others):
+            others = sorted(worded | set(others))
+            basis = "wording" if basis == "declared" else basis
         policy = self.combined_policy(domain, others)
         if policy is None:
             raise AccessDenied("domain_not_authorized")
@@ -359,6 +372,10 @@ class Gateway:
                 controls = self.controls(req, principal, domain,
                                          *self.other_domains(principal, domain, matched))
                 note(controls)
+                degraded = provenance["retrieval"]["degraded"]
+                if degraded and not controls.policy.allow_degraded_retrieval:
+                    # Allowed by the declared domain, but not by all that apply.
+                    raise RetrievalUnavailable(degraded[0])
                 response, raw_output, provenance["provider"] = await self._generate(
                     req, domain, controls, context, citations, deadline, stage)
             except ProviderFailure as exc:
@@ -480,6 +497,10 @@ class Gateway:
         if not valid:
             CACHE_REJECTED.inc()
             return None
+        if hit.match != "exact" and (
+                response.evaluation.combined_with != list(controls.others)
+                or response.risk_level != controls.risk):
+            return None  # a similar question, but under other rules
 
         CACHE_HITS.inc()
         assert response.receipt is not None
@@ -508,11 +529,6 @@ class Gateway:
             found = await run_in_threadpool(
                 self._search, db, principal, req.prompt,
                 None if policy.general_purpose else domain, policy.allow_degraded_retrieval)
-        if found.degraded and not all(
-                other is not None and other.allow_degraded_retrieval
-                for other in map(self.policies.find, found.domains)):
-            # Allowed by the declared domain, but not by one that matches.
-            raise RetrievalUnavailable(found.degraded[0])
         # Cite only what the provider was actually shown.
         context, citations = build_context(found.citations, self.settings.context_max_chars)
         return context, citations, found.domains, {
@@ -535,6 +551,9 @@ class Gateway:
                 provider, result.text, context, citations, policy, controls.approved, deadline)
         scores.human_review_required = risk in policy.require_human_review
         scores.combined_with = list(controls.others)
+        # A judge's sentence can quote the answer. The response may withhold that
+        # answer, and the ledger could never erase it.
+        scores.rationale = None
         for check in scores.failed_checks:
             EVAL_FAILURES.labels(check=check.split()[0].split(":")[0]).inc()
 
@@ -620,12 +639,15 @@ class Gateway:
             raise IdempotencyConflict("evidence_changed")
         body = entry.provenance
         scores = EvaluationResult(**body["evaluation"])
-        # A reviewer may have rejected an answer that was released with a warning.
-        status = entry.status if entry.status == GateStatus.rejected else entry.gate_status
+        # An answer that was released with a warning may have been reviewed since.
+        # Then the reviewer's result counts, as in `outcome`.
+        was_released = entry.gate_status.value in ledger.RELEASED
+        status = entry.status if was_released else entry.gate_status
         released = status.value in ledger.RELEASED
         return CompletionResponse(
             decision_id=decision_id, status=status,
-            output=content.output if released else withheld_message(status, scores),
+            output=((content.corrected_output or content.output) if released
+                    else withheld_message(status, scores)),
             provider=entry.provider, domain=entry.domain, requested_risk=entry.requested_risk,
             risk_level=entry.risk_level, citations=citations, evaluation=scores,
             cost_usd=entry.cost_usd, usage=Usage(**body["usage"]), latency_ms=entry.latency_ms,
@@ -634,6 +656,36 @@ class Gateway:
             created_at=entry.created_at,
             receipt=Receipt(tenant_id=principal.tenant_id, seq=entry.seq,
                             event_hash=entry.event_hash))
+
+    # ----------------------------------------------------------------------
+    # What the requester may see of the rules
+    # ----------------------------------------------------------------------
+
+    @staticmethod
+    def visible_rules(principal: Principal, scores: EvaluationResult) -> EvaluationResult:
+        """Rules of a domain that is reserved for others apply to this caller as
+        well, but neither its name nor its thresholds are shown to them."""
+        shown = [d for d in scores.combined_with if d in principal.domains]
+        if len(shown) == len(scores.combined_with):
+            return scores
+        return scores.model_copy(update={
+            "combined_with": [*shown, "another domain"],
+            "failed_checks": [c.split(" < ")[0] for c in scores.failed_checks]})
+
+    def for_caller(self, principal: Principal, response: CompletionResponse) -> CompletionResponse:
+        scores = self.visible_rules(principal, response.evaluation)
+        withheld = response.status.value not in ledger.RELEASED
+        return response.model_copy(update={"evaluation": scores, **(
+            {"output": withheld_message(response.status, scores)} if withheld else {})})
+
+    def own_entry(self, principal: Principal, entry: LedgerEntry) -> LedgerEntry:
+        """A ledger entry for the person who asked. The full rules are for auditors."""
+        scores = self.visible_rules(principal, EvaluationResult(**entry.provenance["evaluation"]))
+        policy = {k: v for k, v in entry.provenance["policy"].items() if k != "rules"}
+        if "combined_with" in policy:
+            policy["combined_with"] = scores.combined_with
+        return entry.model_copy(update={"provenance": {
+            **entry.provenance, "policy": policy, "evaluation": scores.model_dump(mode="json")}})
 
     # ----------------------------------------------------------------------
     # After the decision
@@ -655,7 +707,7 @@ class Gateway:
         overrule scores. They cannot overrule a banned phrase, a domain the
         tenant lost, or evidence that is no longer valid."""
         policy = self.policy_of(principal, entry)
-        if policy is None or entry.domain not in principal.domains:
+        if policy is None or not ledger.applied_domains(entry) <= set(principal.domains):
             return "domain_not_authorized"
         if text is None:
             return "content_redacted"
@@ -673,7 +725,7 @@ class Gateway:
         released = entry.status.value in ledger.RELEASED
         content = ledger.get_content(db, decision_id)
         erased = content is not None and content.output is None
-        if not released:
+        if erased or not released:
             content = None
         # The answer may repeat evidence that the requester has lost access to.
         if content and not self.store.may_read(db, principal.scope,

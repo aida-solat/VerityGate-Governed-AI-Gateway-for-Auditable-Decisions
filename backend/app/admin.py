@@ -4,6 +4,7 @@
     python -m app.admin member ID SUBJECT --roles admin [--clearance 2]
     python -m app.admin redact ID DECISION_ID --reason "erasure request 41"
     python -m app.admin verify ID
+    python -m app.admin widened ID         documents that more people can see than before
     python -m app.admin verify-legacy
     python -m app.admin seed-demo          synthetic tenants (not in shared)
     python -m app.admin cache-clear        drop this deployment's Redis entries
@@ -18,7 +19,7 @@ import json
 import sys
 from pathlib import Path
 
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -48,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("decision_id")
     p.add_argument("--reason", required=True)
     sub.add_parser("verify").add_argument("id")
+    sub.add_parser("widened").add_argument("id")
     for name in ("verify-legacy", "seed-demo", "cache-clear"):
         sub.add_parser(name)
     args = parser.parse_args(argv)
@@ -81,6 +83,10 @@ def main(argv: list[str] | None = None) -> int:
             result = ledger.verify_chain(db)
             print(json.dumps(result, indent=2))
             return 0 if result["valid"] else 1
+        if args.command == "widened":
+            found = _widened(db, args.id)
+            print(json.dumps(found, indent=2))
+            return 1 if found else 0
         if args.command == "redact":
             event = ledger.redact_content(db, args.decision_id, args.reason)
             print(f"redacted; event {event.seq} {event.event_hash}")
@@ -103,6 +109,24 @@ def main(argv: list[str] | None = None) -> int:
             event = ledger.append(db, event_type, change, principal=None)
         print(f"done; event {event.seq} {event.event_hash}")
     return 0
+
+
+def _widened(db: Session, tenant_id: str) -> list[dict]:
+    """Revisions that are less protected than the one before. Earlier 1.3 builds
+    made them when a revision left out its access rules."""
+    found, before = [], None
+    for row in db.execute(text(
+            "SELECT DISTINCT doc_id, revision, domain, classification, groups "
+            "FROM evidence_chunks WHERE tenant_id = :t ORDER BY doc_id, revision"),
+            {"t": tenant_id}).mappings():
+        if before and before["doc_id"] == row["doc_id"]:
+            old, new = set(before["groups"]), set(row["groups"])
+            if (row["classification"] < before["classification"]
+                    or row["domain"] != before["domain"]
+                    or old and not (new and new <= old)):
+                found.append({"doc_id": row["doc_id"], "before": dict(before), "after": dict(row)})
+        before = row
+    return found
 
 
 def _verify_legacy(db: Session) -> int:
