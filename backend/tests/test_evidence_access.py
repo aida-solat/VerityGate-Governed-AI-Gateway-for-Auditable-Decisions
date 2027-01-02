@@ -335,5 +335,14 @@ def test_operators_can_find_documents_that_were_widened_before(pg, store, monkey
     capsys.readouterr()
     assert admin.main(["widened", ACME]) == 1
     found = json.loads(capsys.readouterr().out)
-    assert [(f["doc_id"], f["after"]["revision"]) for f in found] == [
+    assert [(f["doc_id"], f["now"]["revision"]) for f in found] == [
         (f"z{n}", 2) for n in range(4)]
+    # As the upgrade notes say: publish again, or withdraw and use a new ID.
+    for doc_id in ("z0", "z1"):
+        publish(pg, store, doc_id, full_document("Zephyr 3.", **protected))
+    with pg.session() as db, ledger_write(db):
+        for doc_id in ("z2", "z3"):
+            store.revoke(db, ACME, doc_id)
+    assert admin.main(["widened", ACME]) == 0
+    with pytest.raises(SystemExit, match="no such tenant"):
+        admin.main(["widened", "acme"])

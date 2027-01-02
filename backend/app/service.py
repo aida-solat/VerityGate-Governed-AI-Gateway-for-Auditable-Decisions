@@ -482,7 +482,10 @@ class Gateway:
         if not self.settings.cache_enabled:
             return None
         semantic = (controls.policy.semantic_cache and controls.risk == RiskLevel.low
-                    and self.settings.deployment_profile == "demo")
+                    and self.settings.deployment_profile == "demo"
+                    # Only a search would show that a similar question concerns
+                    # another domain, so there must not be one.
+                    and len(self.governed_domains(principal)) == 1)
         hit = await run_in_threadpool(self.cache.get, req.prompt, scope, principal.tenant_id,
                                       semantic=semantic)
         if hit is None:
@@ -497,10 +500,6 @@ class Gateway:
         if not valid:
             CACHE_REJECTED.inc()
             return None
-        if hit.match != "exact" and (
-                response.evaluation.combined_with != list(controls.others)
-                or response.risk_level != controls.risk):
-            return None  # a similar question, but under other rules
 
         CACHE_HITS.inc()
         assert response.receipt is not None
@@ -661,26 +660,37 @@ class Gateway:
     # What the requester may see of the rules
     # ----------------------------------------------------------------------
 
-    @staticmethod
-    def visible_rules(principal: Principal, scores: EvaluationResult) -> EvaluationResult:
+    def visible_rules(self, principal: Principal, domain: str,
+                      scores: EvaluationResult) -> EvaluationResult:
         """Rules of a domain that is reserved for others apply to this caller as
-        well, but neither its name nor its thresholds are shown to them."""
+        well, but its name, thresholds and phrases are not shown to them."""
+        # Recorded by earlier builds. It can quote a withheld answer.
+        scores = scores.model_copy(update={"rationale": None})
         shown = [d for d in scores.combined_with if d in principal.domains]
         if len(shown) == len(scores.combined_with):
             return scores
+        known = self.combined_policy(domain, shown)
+        phrases = {f"banned_claim:'{p}'" for p in known.banned_claims} if known else set()
+
+        def shorten(check: str) -> str:
+            if check.startswith("banned_claim:") and check not in phrases:
+                return "banned_claim"
+            return check.split(" < ")[0]
+
         return scores.model_copy(update={
             "combined_with": [*shown, "another domain"],
-            "failed_checks": [c.split(" < ")[0] for c in scores.failed_checks]})
+            "failed_checks": [shorten(c) for c in scores.failed_checks]})
 
     def for_caller(self, principal: Principal, response: CompletionResponse) -> CompletionResponse:
-        scores = self.visible_rules(principal, response.evaluation)
+        scores = self.visible_rules(principal, response.domain, response.evaluation)
         withheld = response.status.value not in ledger.RELEASED
         return response.model_copy(update={"evaluation": scores, **(
             {"output": withheld_message(response.status, scores)} if withheld else {})})
 
     def own_entry(self, principal: Principal, entry: LedgerEntry) -> LedgerEntry:
         """A ledger entry for the person who asked. The full rules are for auditors."""
-        scores = self.visible_rules(principal, EvaluationResult(**entry.provenance["evaluation"]))
+        scores = self.visible_rules(principal, entry.domain,
+                                    EvaluationResult(**entry.provenance["evaluation"]))
         policy = {k: v for k, v in entry.provenance["policy"].items() if k != "rules"}
         if "combined_with" in policy:
             policy["combined_with"] = scores.combined_with

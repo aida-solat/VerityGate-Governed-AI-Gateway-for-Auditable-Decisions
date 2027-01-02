@@ -402,7 +402,10 @@ def get_entry(db: Session, decision_id: str) -> LedgerEntry | None:
 
 
 def list_entries(db: Session, *, limit: int = 100, status: str | None = None,
-                 requester: Identity | None = None, reviewed: bool = False) -> list[LedgerEntry]:
+                 requester: Identity | None = None, reviewed: bool = False,
+                 domains: tuple[str, ...] | None = None) -> list[LedgerEntry]:
+    """Newest first. `domains` keeps only decisions whose every applied domain
+    is among them."""
     stmt = (select(TenantDecision, TenantEvent)
             .join(TenantEvent, (TenantEvent.tenant_id == TenantDecision.tenant_id)
                   & (TenantEvent.seq == TenantDecision.seq))
@@ -415,7 +418,14 @@ def list_entries(db: Session, *, limit: int = 100, status: str | None = None,
     if requester:
         stmt = stmt.where(TenantDecision.requester_issuer == requester.issuer,
                           TenantDecision.requester_subject == requester.subject)
-    return [_to_entry(r, e) for r, e in db.execute(stmt).all()]
+    found: list[LedgerEntry] = []
+    while True:
+        rows = db.execute(stmt).all()
+        entries = [_to_entry(r, e) for r, e in rows]
+        found += [e for e in entries if domains is None or applied_domains(e) <= set(domains)]
+        if len(rows) < limit or len(found) >= limit:
+            return found[:limit]
+        stmt = stmt.where(TenantDecision.seq < entries[-1].seq)  # the next page
 
 
 def requested_by(db: Session, decision_id: str, identity: Identity) -> bool:

@@ -45,7 +45,7 @@ A [test](../backend/tests/test_auth.py) compares this list with what each route 
 - `domain` must be one the caller may work in. Without it, the tenant's default domain is used.
 - `domain` and `risk_level` are claims. The server can add the rules of other domains and raise the risk. The response shows them in `evaluation.combined_with`, `requested_risk` and `risk_level`. A domain that is reserved for others appears as `another domain`. [Whose rules apply](ARCHITECTURE.md#whose-rules-apply) explains when.
 - `provider` forces one provider. It is never replaced by another.
-- Send an `Idempotency-Key` header (8 to 200 characters) when retrying. The same key and request return the same decision for 24 hours, with `Idempotency-Replayed: true`, or say why it can no longer be shown. If a reviewer has corrected or rejected a released answer since, the retry returns that result.
+- Send an `Idempotency-Key` header (8 to 200 characters) when retrying. The same key and request return the same decision for 24 hours, with `Idempotency-Replayed: true`, or say why it can no longer be shown. If a reviewer has corrected or rejected a released answer since, the retry returns that result. The `receipt` is always that of the original decision.
 
 The response has the answer or a withholding message, `citations` with document revision and how each was found, `evaluation`, `usage` with costs, `timings`, and a `receipt` of `seq` and `event_hash`. Keep the receipt outside the system to check later that the event still exists: `GET /ledger/verify?seq=...&event_hash=...`.
 

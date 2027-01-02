@@ -4,7 +4,7 @@
     python -m app.admin member ID SUBJECT --roles admin [--clearance 2]
     python -m app.admin redact ID DECISION_ID --reason "erasure request 41"
     python -m app.admin verify ID
-    python -m app.admin widened ID         documents that more people can see than before
+    python -m app.admin widened ID         documents that were better protected before
     python -m app.admin verify-legacy
     python -m app.admin seed-demo          synthetic tenants (not in shared)
     python -m app.admin cache-clear        drop this deployment's Redis entries
@@ -23,10 +23,10 @@ from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .db import bind_tenant, ledger_write, make_engine
+from .db import Tenant, bind_tenant, ledger_write, make_engine
 from .governance import ledger, legacy_ledger
 from .security.access import Classification, Role, TenantConfig
-from .security.directory import put_member, put_tenant
+from .security.directory import list_members, put_member, put_tenant
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -108,25 +108,47 @@ def main(argv: list[str] | None = None) -> int:
             db.flush()
             event = ledger.append(db, event_type, change, principal=None)
         print(f"done; event {event.seq} {event.event_hash}")
+        tenant_now = db.get(Tenant, args.id)
+        assert tenant_now is not None
+        _warn_without_reviewer(db, TenantConfig.model_validate_json(tenant_now.config))
     return 0
 
 
 def _widened(db: Session, tenant_id: str) -> list[dict]:
-    """Revisions that are less protected than the one before. Earlier 1.3 builds
-    made them when a revision left out its access rules."""
-    found, before = [], None
+    """Documents in use that an earlier revision protected better. Earlier 1.3
+    builds widened access when a revision left out its access rules."""
+    if db.get_bind().dialect.name != "postgresql":
+        raise SystemExit("only PostgreSQL keeps earlier revisions")
+    if db.get(Tenant, tenant_id) is None:
+        raise SystemExit(f"no such tenant: {tenant_id}")
+    revisions: dict[str, list[dict]] = {}
     for row in db.execute(text(
-            "SELECT DISTINCT doc_id, revision, domain, classification, groups "
+            "SELECT DISTINCT doc_id, revision, domain, classification, groups, active "
             "FROM evidence_chunks WHERE tenant_id = :t ORDER BY doc_id, revision"),
             {"t": tenant_id}).mappings():
-        if before and before["doc_id"] == row["doc_id"]:
-            old, new = set(before["groups"]), set(row["groups"])
-            if (row["classification"] < before["classification"]
-                    or row["domain"] != before["domain"]
-                    or old and not (new and new <= old)):
-                found.append({"doc_id": row["doc_id"], "before": dict(before), "after": dict(row)})
-        before = row
+        revisions.setdefault(row["doc_id"], []).append(dict(row))
+    found = []
+    for *earlier, now in revisions.values():
+        for old in earlier:
+            groups = set(old["groups"])
+            if now["active"] and (
+                    now["classification"] < old["classification"]
+                    or now["domain"] != old["domain"]
+                    or groups and not (now["groups"] and set(now["groups"]) <= groups)):
+                found.append({"doc_id": now["doc_id"], "before": old, "now": now})
+                break
     return found
+
+
+def _warn_without_reviewer(db: Session, config: TenantConfig) -> None:
+    """A question can concern every domain, and its reviewer needs them all."""
+    for member in list_members(db):
+        groups = set(json.loads(member.groups))
+        if (member.active and Role.reviewer.value in json.loads(member.roles)
+                and all(not r.groups or groups & set(r.groups) for r in config.domains.values())):
+            return
+    print("warning: no reviewer may work in every domain. Questions under a general-purpose "
+          "domain, or without matching evidence, can then be reviewed by nobody.", file=sys.stderr)
 
 
 def _verify_legacy(db: Session) -> int:

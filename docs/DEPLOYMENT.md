@@ -69,7 +69,7 @@ The dashboard reads `BACKEND_URL` and `DEMO_LOGIN` when it starts.
 
 Old records stay a separate, read-only archive. They are not assigned to a tenant, because nothing in them says whose they are. There is no automatic downgrade, but v1.2.1 ignores the new tables. Records it writes after the upgrade are outside the new ledgers.
 
-From an earlier 1.3 build there is nothing to convert. One thing to check: those builds could widen access to a document when it was revised. As the owner, run `python -m app.admin widened <tenant>`. It lists every revision that more people can see than the one before. Publish those documents again with the right classification and groups.
+From an earlier 1.3 build there is nothing to convert. One thing to check: those builds could widen access to a document when it was revised. As the owner, run `python -m app.admin widened <tenant>`. It lists documents in use that an earlier revision protected better. If the classification fell or the groups are gone, publish the document again with the right ones. If the domain or the groups were replaced, withdraw it and publish it under a new ID. The command reports nothing and exits with 0 once all are repaired.
 
  Evidence, decisions, ledgers and checkpoints stay as they are. Policies have new versions, so cached answers end, and a retry of a request from before the upgrade gets 409 `idempotency_policy_changed`.
 

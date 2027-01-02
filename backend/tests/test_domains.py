@@ -335,7 +335,8 @@ def test_reviewers_need_every_domain_whose_rules_applied(ledger_db, make_gateway
 
 
 def test_a_reserved_domain_is_not_named_to_outsiders(ledger_db, make_gateway):
-    gateway = make_gateway(ScriptedProvider("openai", "Anything."), cache_enabled=False)
+    gateway = make_gateway(ScriptedProvider("openai", "Instant approval, no risk."),
+                           cache_enabled=False)
     configure_tenant(ledger_db, underwriting={"groups": ["credit-risk"]})
     olivia = ledger_db.principal()
     full, _ = complete(gateway, ledger_db, domain="logistics", use_rag=False)
@@ -347,9 +348,34 @@ def test_a_reserved_domain_is_not_named_to_outsiders(ledger_db, make_gateway):
     for text in (seen.model_dump_json(), own.model_dump_json()):
         assert "underwriting" not in text and "another domain" in text
         assert "instant approval" not in text  # one of its banned phrases
-        assert "< 0.7" not in text             # one of its thresholds
+        assert "banned_claim:'no risk'" in text  # also banned in logistics
+        assert "< 0.7" not in text  # one of its thresholds
     assert gateway.for_caller(ledger_db.principal("ravi"), full) == full
     assert "rules" in entry.provenance["policy"]  # auditors still see everything
+
+
+def test_explanations_recorded_by_earlier_builds_are_not_shown(ledger_db, make_gateway):
+    gateway = make_gateway(ScriptedProvider("openai", ANSWER), cache_enabled=False)
+    made, _ = complete(gateway, ledger_db, domain="underwriting")
+    with ledger_db.session() as db:
+        entry = ledger.get_entry(db, made.decision_id)
+    entry.provenance["evaluation"]["rationale"] = "It quotes the answer."
+    assert "It quotes" not in gateway.own_entry(ledger_db.principal(), entry).model_dump_json()
+
+
+def test_the_queue_shows_own_cases_behind_many_of_others(ledger_db, monkeypatch):
+    """The newest hundred may all belong to a domain reserved for others."""
+    from tests.test_ledger import record
+    with ledger_db.session() as db:
+        for n in range(8):
+            record(db, ledger_db.principal(), n, domain="logistics" if n < 2 else "underwriting")
+        every = ledger.list_entries(db, limit=3, domains=("logistics", "underwriting"))
+        assert [e.decision_id for e in every] == ["d7", "d6", "d5"]
+        mine = ledger.list_entries(db, limit=3, domains=("logistics",))
+        assert [e.decision_id for e in mine] == ["d1", "d0"]
+        assert [e.decision_id for e in ledger.list_entries(db, limit=1, domains=("logistics",))] \
+            == ["d1"]
+        assert ledger.list_entries(db, limit=3, domains=("healthcare",)) == []
 
 
 def test_own_requests_do_not_include_the_rules(ask, as_user):
@@ -360,24 +386,21 @@ def test_own_requests_do_not_include_the_rules(ask, as_user):
     assert mine["provenance"]["evaluation"] == made["evaluation"]
 
 
-def test_similar_questions_do_not_share_answers_across_rules(ledger_db, make_gateway):
-    """Semantic matching is off everywhere. Where it is on, the words that are
-    different may be the ones that matter."""
+def test_similar_questions_share_no_answers_if_other_domains_exist(ledger_db, make_gateway):
+    """Semantic matching is off everywhere. Where it is on, only a search would
+    show that the similar question concerns another domain."""
     shipping = EVIDENCE[ACME]["med-001"].text + " " + EVIDENCE[ACME]["med-002"].text
     gateway = make_gateway(ScriptedProvider("openai", shipping))
     with_policy(gateway, "logistics", semantic_cache=True)
     question = f"{COLD_CHAIN} {COLD_CHAIN} {COLD_CHAIN}"
     assert not complete(gateway, ledger_db, domain="logistics", prompt=question)[0].cached
     similar, _ = complete(gateway, ledger_db, domain="logistics", prompt=question + " Please?")
-    assert similar.cached and similar.cache.match == "semantic"
-    r, _ = complete(gateway, ledger_db, domain="logistics", prompt=question + " Decline this.")
-    assert not r.cached and r.status.value == "needs_review"
-    # Underwriting does not allow it, and these questions concern underwriting too.
-    question = f"{GROUNDED} {GROUNDED} {GROUNDED}"
-    first, _ = complete(gateway, ledger_db, domain="logistics", prompt=question)
-    assert first.status.value == "allowed" and first.evaluation.combined_with == ["underwriting"]
-    assert not complete(gateway, ledger_db, domain="logistics",
-                        prompt=question + " Please?")[0].cached
+    assert not similar.cached
+    assert complete(gateway, ledger_db, domain="logistics", prompt=question)[0].cached  # exact
+    gateway.policies = PolicyRegistry({"logistics": gateway.policies.find("logistics")})
+    assert not complete(gateway, ledger_db, domain="logistics", prompt=question)[0].cached
+    alone, _ = complete(gateway, ledger_db, domain="logistics", prompt=question + " Please?")
+    assert alone.cached and alone.cache.match == "semantic"
 
 
 def test_a_tenant_minimum_follows_the_evidence(ledger_db, make_gateway):

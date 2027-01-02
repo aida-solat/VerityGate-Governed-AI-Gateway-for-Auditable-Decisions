@@ -396,12 +396,16 @@ def test_operator_tooling_works_without_a_superuser(empty_postgres, monkeypatch,
     config.write_text('{"domains": {"underwriting": {"min_risk": "medium"}}}')
     assert admin.main(["tenant", "Example", "--id", "example", "--config", str(config)]) == 0
     assert admin.main(["member", "example", "boss", "--roles", "admin", "operator"]) == 0
+    assert "no reviewer may work in every domain" in capsys.readouterr().err
 
     made = LedgerDb(empty_postgres[1], url)
     boss = made.principal("boss", "example")
     with made.session("example", "boss") as db:
         record(db, boss, 1)
         assert ledger.verify_chain(db)["events"] == 4  # genesis, tenant, member, decision
+    capsys.readouterr()
+    assert admin.main(["member", "example", "rex", "--roles", "reviewer"]) == 0
+    assert capsys.readouterr().err == ""
     assert admin.main(["redact", "example", "d1", "--reason", "test"]) == 0
     assert admin.main(["verify", "example"]) == 0
     assert '"valid": true' in capsys.readouterr().out

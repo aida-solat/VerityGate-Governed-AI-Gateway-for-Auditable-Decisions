@@ -70,7 +70,7 @@ A request names a domain and a risk level. Both are claims. The server decides w
 
 Matching compares the closest passage of each domain that the caller may see. Together with the phrases it is a safety net and not a classifier. It can only add rules, so an error costs a review. On the synthetic [evaluation](RETRIEVAL.md#does-the-server-notice-the-wrong-domain) it missed 2 of 87 wrongly declared domains. Someone who words a question for one domain and means another can avoid it. It also sees only evidence that the caller may see, so a domain that is reserved for others is recognized by its wording alone. The dependable controls are on the server: give each person or service account only the domains of its workflow, with `groups`, and set their minimum risk.
 
-The same combination is used for the cache key, a second provider, the gate, a reviewer's approval and retries. A reviewer must be allowed to work in every domain whose rules applied. Callers see which domains were added, except the names and thresholds of domains that are reserved for others. An answer is not replayed if the rules have changed since.
+The same combination is used for the cache key, a second provider, the gate, a reviewer's approval and retries. A reviewer must be allowed to work in every domain whose rules applied. So if domains are reserved, somebody has to be a reviewer for all of them: a question under `default`, or without matching evidence, concerns them all. `app.admin` warns if there is nobody. Callers see which domains were added, except the names and thresholds of domains that are reserved for others. An answer is not replayed if the rules have changed since.
 
 ### Gate
 
