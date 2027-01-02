@@ -6,7 +6,7 @@ import {
   Accordion, AccordionContent, AccordionItem, AccordionTrigger,
 } from "@/components/ui/accordion";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Card, Detail, Empty, Kpi, PanelProps, StatusBadge, useLoad } from "./shared";
+import { Card, Detail, Empty, Kpi, Note, PanelProps, StatusBadge, useLoad } from "./shared";
 
 function anchorText(a: Anchoring | null): string {
   if (!a) return "…";
@@ -70,6 +70,9 @@ export function LedgerPanel({ api, onError }: PanelProps) {
                       <Detail label="Requested risk" value={e.requested_risk} />
                       <Detail label="Faithfulness" value={e.faithfulness} />
                       <Detail label="Coverage" value={e.citation_coverage} />
+                      <Detail label="Policies applied" value={[
+                        e.domain, ...(e.provenance.evaluation.combined_with ?? []),
+                      ].join(", ")} />
                       <Detail label="Policy version" value={e.provenance.evaluation.policy_version} />
                       <Detail label="Judge" value={e.provenance.evaluation.judge} />
                       <Detail label="Evidence" value={e.provenance.citations.length
@@ -80,6 +83,9 @@ export function LedgerPanel({ api, onError }: PanelProps) {
                         value={e.provenance.cache?.source_decision_id.slice(0, 12) ?? "-"} />
                       <Detail label="Latency" value={`${Math.round(e.latency_ms)} ms`} />
                     </div>
+                    {e.review_action && (
+                      <div className="mt-2"><Note api={api} onError={onError} id={e.decision_id} /></div>
+                    )}
                   </AccordionContent>
                 </AccordionItem>
               ))}

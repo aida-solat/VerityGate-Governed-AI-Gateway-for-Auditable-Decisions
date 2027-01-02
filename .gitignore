@@ -76,3 +76,6 @@ crash.*.log
 
 # Database dumps
 *.dump
+
+# Browser test output
+test-results/
